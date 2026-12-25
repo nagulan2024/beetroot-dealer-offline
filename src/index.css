@@ -1,0 +1,59 @@
+@import "tailwindcss";
+@import "@fontsource-variable/anek-latin/wght.css";
+@import "@fontsource-variable/anek-tamil/wght.css";
+
+/* Colour meaning is fixed everywhere: beet = selling, leaf = buying, iris = expenses. */
+@theme {
+  --font-sans: "Anek Latin Variable", "Anek Tamil Variable", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --color-beet-50: #fdf2f7;
+  --color-beet-100: #fbe3ee;
+  --color-beet-200: #f6c3da;
+  --color-beet-300: #ec93b9;
+  --color-beet-600: #b01e63;
+  --color-beet-700: #8f1650;
+  --color-beet-800: #6f123f;
+  --color-beet-900: #4a0f2d;
+  --color-beet-950: #2c0a1c;
+  --color-leaf-50: #edf7f0;
+  --color-leaf-200: #b5dfc2;
+  --color-leaf-500: #3a9d5d;
+  --color-leaf-700: #226339;
+  --color-iris-50: #eff1fc;
+  --color-iris-500: #5b6fd6;
+  --color-iris-700: #3f4fae;
+  --color-paper: #f4f3f6;
+}
+
+@layer base {
+  html { -webkit-tap-highlight-color: transparent; }
+  body { @apply bg-paper text-zinc-800 antialiased; }
+  input, select, textarea, button { font: inherit; }
+  button, summary, label:has(input[type=checkbox]) { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--color-beet-600); outline-offset: 2px; }
+}
+
+@layer components {
+  .sheet { @apply bg-white border border-zinc-200 rounded-md; }
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-md px-4 h-11 text-[15px] font-semibold transition-colors disabled:opacity-50 disabled:pointer-events-none whitespace-nowrap; }
+  .btn-main { @apply bg-beet-700 text-white hover:bg-beet-800; }
+  .btn-line { @apply bg-white text-zinc-800 border border-zinc-300 hover:border-zinc-500; }
+  .btn-text { @apply text-zinc-700 hover:bg-zinc-100; }
+  .btn-danger { @apply bg-red-700 text-white hover:bg-red-800; }
+  .btn-sm { @apply h-9 px-3 text-sm; }
+  .icon-btn { @apply inline-flex items-center justify-center size-10 rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors; }
+  .label { @apply block text-sm font-semibold text-zinc-700 mb-1; }
+  .input { @apply w-full h-11 rounded-md border border-zinc-300 bg-white px-3 text-base text-zinc-900 placeholder:text-zinc-400 outline-none focus:border-beet-600 focus:ring-3 focus:ring-beet-600/15; }
+  textarea.input { @apply h-auto py-2; }
+  .tag { @apply inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-semibold; }
+  .th { @apply px-3 py-2 text-left text-sm font-semibold text-zinc-500 border-b border-zinc-300 whitespace-nowrap; }
+  .td { @apply px-3 py-2.5 text-[15px] text-zinc-700 whitespace-nowrap; }
+  .num { @apply text-right tabular-nums; }
+  .error { @apply text-sm text-red-800 bg-red-50 border border-red-200 rounded-md px-3 py-2; }
+}
+
+.safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
+@keyframes drawer { from { transform: translateX(32px); opacity: 0; } }
+@media (max-width: 639px) { @keyframes drawer { from { transform: translateY(32px); opacity: 0; } } }
+.drawer { animation: drawer .16s ease-out; }
+@media (prefers-reduced-motion: reduce) { .drawer { animation: none; } }
+@media print { .no-print { display: none !important; } body { background: white; } }
