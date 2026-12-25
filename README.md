@@ -16,12 +16,21 @@ To look around first, use **Settings → Add sample entries**. Delete them there
 
 | Page | What it does |
 | --- | --- |
-| Home | Four big buttons (Buy, Sell, Money, Expense), who owes what, stock, and today's entries. |
-| Buying / Selling | List of bills. Tap a bill to read it, receive or pay money, print, change or delete it. |
-| People | Farmers and buyers. One button settles a person's pending bills, oldest first. |
+| Home | New purchase, new sale, payment and expense buttons, today's entries, what is to receive and pay, stock in hand. |
+| Purchases / Sales | Register of bills with totals. Open a bill to read it, receive or pay money, print, edit or delete it. |
+| Accounts | Buyers and farmers, each with a ledger and pending bills. One payment settles pending bills, oldest first. |
 | More | Expenses, stock, day book (any one day), reports, settings, sign out. |
 
-A bill needs only a name, weight, rate, and whether it is paid. Date, bags, less weight, size, vehicle and rate per bag or ton are under **More details**.
+A bill needs only a name, weight, rate, and whether it is paid. Bags, less weight, size, vehicle and rate per bag or ton are under **More details**.
+
+**Keyboard**
+
+| Key | What it does |
+| --- | --- |
+| F8 / F9 | New sale / new purchase |
+| F2 / F4 | Payment / expense |
+| Enter | Next field, then Save. The bill date is passed over because it is already today; use Tab to reach it. |
+| Up and down, Enter | Move in a list and open the row (press Tab to get into the list first) |
 
 Lists and reports export to PDF, Excel and print. PDF files support English letters only; for Tamil names use **Print → Save as PDF**.
 

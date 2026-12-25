@@ -3,7 +3,7 @@ import { Download, FileSpreadsheet, FileText, Printer } from 'lucide-react'
 import { exportExcel, exportPDF, printTable, type ExportSpec } from '../lib/export'
 import { useUi } from './ui'
 
-const ITEM = 'w-full flex items-center gap-2.5 px-3 h-11 hover:bg-zinc-100 text-left'
+const ITEM = 'w-full flex items-center gap-2.5 px-3 h-11 md:h-9 hover:bg-zinc-100 text-left'
 
 export function ExportMenu<T>({ spec }: { spec: () => ExportSpec<T> }) {
   const [open, setOpen] = useState(false)
@@ -37,7 +37,7 @@ export function ExportMenu<T>({ spec }: { spec: () => ExportSpec<T> }) {
         <Download size={17} /> {busy ? 'Preparing…' : 'Export'}
       </button>
       {open && (
-        <div className="absolute right-0 mt-1 w-48 sheet py-1 shadow-xl z-30">
+        <div className="absolute right-0 mt-1 w-48 sheet py-1 shadow-lg z-30">
           <button className={ITEM} onClick={() => run(exportPDF, 'PDF downloaded')}>
             <FileText size={17} /> PDF
           </button>

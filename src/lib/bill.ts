@@ -11,7 +11,7 @@ function parts(t: Trade, kind: Kind) {
   return {
     name: biz.name || 'Beetroot Dealer',
     contact: [biz.address, biz.phone && `Ph: ${biz.phone}`, biz.gstin && `GSTIN: ${biz.gstin}`].filter(Boolean).join('  |  '),
-    title: sale ? 'Sales bill' : 'Purchase slip',
+    title: sale ? 'Sales bill' : 'Purchase bill',
     partyLabel: sale ? 'Buyer' : 'Farmer / supplier',
     head: ['Beetroot', 'Bags', 'Weight', 'Less', 'Net', 'Rate (Rs)', 'Amount (Rs)'],
     row: [GRADE_LABELS[t.grade], t.bags ? String(t.bags) : '-', kg(t.grossKg), t.lessKg ? kg(t.lessKg) : '-', kg(t.netKg), `${amount(t.rate)} / ${t.ratePer}`, amount(t.total)],
@@ -33,10 +33,10 @@ export async function billPDF(t: Trade, kind: Kind) {
   const h = doc.internal.pageSize.getHeight()
   const L = 28
   const R = w - L
-  doc.setFont('helvetica', 'bold').setFontSize(17).setTextColor(111, 18, 63).text(p.name, L, 40, { maxWidth: w - 2 * L })
+  doc.setFont('helvetica', 'bold').setFontSize(17).setTextColor(39, 44, 51).text(p.name, L, 40, { maxWidth: w - 2 * L })
   doc.setFont('helvetica', 'normal').setFontSize(8.5).setTextColor(90)
   if (p.contact) doc.text(p.contact, L, 56, { maxWidth: w - 2 * L })
-  doc.setDrawColor(111, 18, 63).setLineWidth(1.2).line(L, 76, R, 76)
+  doc.setDrawColor(39, 44, 51).setLineWidth(1.2).line(L, 76, R, 76)
   doc.setTextColor(30).setFont('helvetica', 'bold').setFontSize(12).text(p.title, L, 96)
   doc.setFont('helvetica', 'normal').setFontSize(9.5)
   doc.text(`No: ${t.billNo}`, R, 96, { align: 'right' })
@@ -49,8 +49,8 @@ export async function billPDF(t: Trade, kind: Kind) {
     head: [p.head],
     body: [p.row],
     theme: 'grid',
-    styles: { fontSize: 8, cellPadding: 5, lineColor: [212, 212, 216], textColor: 30 },
-    headStyles: { fillColor: [251, 227, 238], textColor: [74, 15, 45] },
+    styles: { fontSize: 8, cellPadding: 5, lineColor: [170, 175, 181], textColor: 30 },
+    headStyles: { fillColor: [227, 230, 234], textColor: 30 },
     columnStyles: Object.fromEntries([1, 2, 3, 4, 5, 6].map((i) => [i, { halign: 'right' }])),
     didParseCell: (d) => {
       if (d.column.index > 0) d.cell.styles.halign = 'right'
@@ -76,8 +76,8 @@ export function printBill(t: Trade, kind: Kind) {
   const cells = (tag: string, v: string[]) => v.map((x, i) => `<${tag}${i ? ' class="r"' : ''}>${esc(x)}</${tag}>`).join('')
   printHTML(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(t.billNo)}</title><style>
   @page{size:A5;margin:10mm} body{font:13px system-ui,"Segoe UI","Nirmala UI",sans-serif;color:#18181b;margin:0}
-  h1{font-size:21px;margin:0;color:#6f123f} .m{color:#52525b;font-size:11px} .top{display:flex;justify-content:space-between;border-top:2px solid #6f123f;margin-top:8px;padding-top:8px}
-  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:11px} td,th{border:1px solid #d4d4d8;padding:5px;text-align:left} .r{text-align:right!important}
+  h1{font-size:21px;margin:0} .m{color:#52525b;font-size:11px} .top{display:flex;justify-content:space-between;border-top:2px solid #272c33;margin-top:8px;padding-top:8px}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:11px} td,th{border:1px solid #9aa0a7;padding:5px;text-align:left} th{background:#e3e6ea;-webkit-print-color-adjust:exact;print-color-adjust:exact} .r{text-align:right!important}
   .s{margin-left:auto;width:55%} .s div{display:flex;justify-content:space-between;padding:3px 0;font-weight:600} .sign{margin-top:48px;text-align:right}
   </style></head><body><h1>${esc(p.name)}</h1><div class="m">${esc(p.contact)}</div>
   <div class="top"><div><b>${p.title}</b><div class="m">${p.partyLabel}</div><b>${esc(t.partyName)}</b></div>

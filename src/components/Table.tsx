@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 
 export interface Column<T> {
   key: string
+  /** A column without a header shows only on phones. */
   header: string
   cell: (row: T) => ReactNode
   align?: 'right'
@@ -19,9 +20,20 @@ interface Props<T> {
   empty?: ReactNode
 }
 
+/** Enter opens the row, the up and down arrows move between rows. */
+function rowKeys(e: KeyboardEvent<HTMLElement>, open: () => void) {
+  if (e.target !== e.currentTarget) return
+  const to = e.key === 'ArrowDown' ? e.currentTarget.nextElementSibling : e.key === 'ArrowUp' ? e.currentTarget.previousElementSibling : null
+  if (to) (to as HTMLElement).focus()
+  else if (e.key === 'Enter') open()
+  else return
+  e.preventDefault()
+}
+
 /** Ruled ledger table on computers, compact two-line rows on phones. */
 export function Table<T>({ columns, rows, rowKey, onRowClick, actions, footer, empty }: Props<T>) {
   if (!rows.length) return <>{empty}</>
+  const wide = columns.filter((c) => c.header)
   const at = (p: Column<T>['phone']) => columns.filter((c) => c.phone === p)
   return (
     <>
@@ -29,7 +41,7 @@ export function Table<T>({ columns, rows, rowKey, onRowClick, actions, footer, e
         <table className="w-full">
           <thead>
             <tr>
-              {columns.map((c) => (
+              {wide.map((c) => (
                 <th key={c.key} className={`th ${c.align ? 'text-right' : ''}`}>
                   {c.header}
                 </th>
@@ -39,14 +51,14 @@ export function Table<T>({ columns, rows, rowKey, onRowClick, actions, footer, e
           </thead>
           <tbody className="divide-y divide-zinc-200">
             {rows.map((r) => (
-              <tr key={rowKey(r)} className={`hover:bg-beet-50/60 ${onRowClick ? 'cursor-pointer' : ''}`} onClick={() => onRowClick?.(r)}>
-                {columns.map((c) => (
+              <tr key={rowKey(r)} className={`even:bg-zinc-50 hover:bg-accent-50 focus-visible:bg-accent-100 -outline-offset-2 ${onRowClick ? 'cursor-pointer' : ''}`} onClick={() => onRowClick?.(r)} tabIndex={onRowClick && 0} onKeyDown={(e) => onRowClick && rowKeys(e, () => onRowClick(r))}>
+                {wide.map((c) => (
                   <td key={c.key} className={`td ${c.align ? 'num' : ''}`}>
                     {c.cell(r)}
                   </td>
                 ))}
                 {actions && (
-                  <td className="td py-0.5" onClick={(e) => e.stopPropagation()}>
+                  <td className="td py-0" onClick={(e) => e.stopPropagation()}>
                     <div className="flex justify-end items-center">{actions(r)}</div>
                   </td>
                 )}
@@ -55,9 +67,9 @@ export function Table<T>({ columns, rows, rowKey, onRowClick, actions, footer, e
           </tbody>
           {footer && (
             <tfoot>
-              <tr className="border-t-2 border-zinc-800">
-                {columns.map((c) => (
-                  <td key={c.key} className={`td font-bold text-zinc-900 ${c.align ? 'num' : ''}`}>
+              <tr className="border-y border-zinc-400 bg-bar">
+                {wide.map((c) => (
+                  <td key={c.key} className={`td font-semibold text-zinc-900 ${c.align ? 'num' : ''}`}>
                     {footer[c.key]}
                   </td>
                 ))}
@@ -69,29 +81,31 @@ export function Table<T>({ columns, rows, rowKey, onRowClick, actions, footer, e
       </div>
       <ul className="md:hidden divide-y divide-zinc-200">
         {rows.map((r) => (
-          <li key={rowKey(r)} className="px-4 py-3" onClick={() => onRowClick?.(r)}>
-            <div className="flex items-baseline justify-between gap-3">
-              <div className="font-semibold text-zinc-900 min-w-0 truncate">{at('title').map((c) => <span key={c.key}>{c.cell(r)}</span>)}</div>
-              <div className="font-bold text-zinc-900 tabular-nums shrink-0">{at('value').map((c) => <span key={c.key}>{c.cell(r)}</span>)}</div>
+          <li key={rowKey(r)} className="flex items-center px-3 py-2.5" onClick={() => onRowClick?.(r)}>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-baseline justify-between gap-3">
+                <div className="font-semibold text-zinc-900 min-w-0 truncate">{at('title').map((c) => <span key={c.key}>{c.cell(r)}</span>)}</div>
+                <div className="font-semibold text-zinc-900 tabular-nums shrink-0">{at('value').map((c) => <span key={c.key}>{c.cell(r)}</span>)}</div>
+              </div>
+              <div className="text-sm text-zinc-600 flex flex-wrap gap-x-3 tabular-nums">{at('line').map((c) => <span key={c.key}>{c.cell(r)}</span>)}</div>
+              <dl className="text-sm text-zinc-600 flex flex-wrap gap-x-4 tabular-nums">
+                {at('note').map((c) => (
+                  <div key={c.key} className="flex gap-1">
+                    <dt>{c.header}</dt>
+                    <dd className="text-zinc-800">{c.cell(r)}</dd>
+                  </div>
+                ))}
+              </dl>
             </div>
-            <div className="text-sm text-zinc-600 flex flex-wrap gap-x-3 tabular-nums">{at('line').map((c) => <span key={c.key}>{c.cell(r)}</span>)}</div>
-            <dl className="text-sm text-zinc-600 flex flex-wrap gap-x-4 tabular-nums">
-              {at('note').map((c) => (
-                <div key={c.key} className="flex gap-1">
-                  <dt>{c.header}</dt>
-                  <dd className="font-semibold text-zinc-800">{c.cell(r)}</dd>
-                </div>
-              ))}
-            </dl>
             {actions && (
-              <div className="flex justify-end items-center -mr-2 -mb-1" onClick={(e) => e.stopPropagation()}>
+              <div className="shrink-0 -mr-2" onClick={(e) => e.stopPropagation()}>
                 {actions(r)}
               </div>
             )}
           </li>
         ))}
         {footer && (
-          <li className="px-4 py-3 border-t-2 border-zinc-800 grid grid-cols-2 gap-x-4 gap-y-1">
+          <li className="px-3 py-2 border-t border-zinc-400 bg-bar grid grid-cols-2 gap-x-4 gap-y-1">
             {columns
               .filter((c) => c.align && footer[c.key] !== undefined)
               .map((c) => (

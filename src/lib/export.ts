@@ -41,7 +41,7 @@ export async function exportPDF<T>(spec: ExportSpec<T>) {
   const biz = await business()
   const doc = new jsPDF({ orientation: spec.landscape || spec.columns.length > 7 ? 'landscape' : 'portrait', unit: 'pt', format: 'a4' })
   const w = doc.internal.pageSize.getWidth()
-  doc.setFont('helvetica', 'bold').setFontSize(16).setTextColor(111, 18, 63)
+  doc.setFont('helvetica', 'bold').setFontSize(16).setTextColor(39, 44, 51)
   doc.text(biz.name || 'Beetroot Dealer', 40, 44)
   doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(100)
   const contact = [biz.address, biz.phone && `Ph: ${biz.phone}`, biz.gstin && `GSTIN: ${biz.gstin}`].filter(Boolean).join('  |  ')
@@ -70,10 +70,10 @@ export async function exportPDF<T>(spec: ExportSpec<T>) {
     body: spec.rows.map((r) => spec.columns.map((c) => cellText(c, c.value(r)))),
     foot: spec.totals ? [spec.columns.map((c) => (spec.totals![c.header] !== undefined ? cellText(c, spec.totals![c.header]) : ''))] : undefined,
     showFoot: 'lastPage',
-    styles: { fontSize: 8.5, cellPadding: 5, lineColor: [226, 232, 240], lineWidth: 0.5 },
-    headStyles: { fillColor: [111, 18, 63], textColor: 255, fontStyle: 'bold' },
+    styles: { fontSize: 8.5, cellPadding: 5, lineColor: [190, 195, 201], lineWidth: 0.5 },
+    headStyles: { fillColor: [227, 230, 234], textColor: 30, fontStyle: 'bold' },
     footStyles: { fillColor: [241, 245, 249], textColor: 20, fontStyle: 'bold' },
-    alternateRowStyles: { fillColor: [248, 250, 252] },
+    alternateRowStyles: { fillColor: 255 },
     columnStyles: Object.fromEntries(spec.columns.map((c, i) => [i, { halign: right(c) ? 'right' : 'left' }])),
     didParseCell: (d) => {
       const c = spec.columns[d.column.index]
@@ -94,15 +94,15 @@ export async function exportExcel<T>(spec: ExportSpec<T>) {
   const wb = new ExcelJS.Workbook()
   wb.creator = biz.name
   const ws = wb.addWorksheet(spec.title.slice(0, 31).replace(/[\\/?*[\]:]/g, ' '))
-  ws.addRow([biz.name]).font = { bold: true, size: 14, color: { argb: 'FF6F123F' } }
+  ws.addRow([biz.name]).font = { bold: true, size: 14, color: { argb: 'FF272C33' } }
   ws.addRow([spec.title]).font = { bold: true, size: 12 }
   if (spec.subtitle) ws.addRow([spec.subtitle]).font = { color: { argb: 'FF64748B' } }
   spec.summary?.forEach(([k, v]) => ws.addRow([k, v]))
   ws.addRow([])
   const head = ws.addRow(spec.columns.map((c) => c.header))
   head.eachCell((cell) => {
-    cell.font = { bold: true, color: { argb: 'FFFFFFFF' } }
-    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF6F123F' } }
+    cell.font = { bold: true, color: { argb: 'FF272C33' } }
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE3E6EA' } }
     cell.alignment = { vertical: 'middle' }
   })
   const valueFor = (c: ExportColumn<T>, v: string | number) => {
@@ -139,9 +139,9 @@ export async function printTable<T>(spec: ExportSpec<T>) {
   const right = (c: ExportColumn<T>) => c.type === 'money' || c.type === 'number'
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(spec.title)}</title><style>
   body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#0f172a;margin:24px;font-size:12px}
-  h1{font-size:18px;margin:0;color:#6f123f} h2{font-size:14px;margin:14px 0 2px} .muted{color:#64748b}
-  table{width:100%;border-collapse:collapse;margin-top:12px} th,td{border:1px solid #e2e8f0;padding:6px 8px;text-align:left}
-  th{background:#6f123f;color:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact} .r{text-align:right}
+  h1{font-size:18px;margin:0} h2{font-size:14px;margin:14px 0 2px} .muted{color:#64748b}
+  table{width:100%;border-collapse:collapse;margin-top:12px} th,td{border:1px solid #bfc4ca;padding:6px 8px;text-align:left}
+  th{background:#e3e6ea;-webkit-print-color-adjust:exact;print-color-adjust:exact} .r{text-align:right}
   tfoot td{font-weight:700;background:#f1f5f9} .sum{display:flex;flex-wrap:wrap;gap:6px 24px;margin-top:8px}
   @page{margin:12mm}</style></head><body>
   <h1>${esc(biz.name || 'Beetroot Dealer')}</h1>

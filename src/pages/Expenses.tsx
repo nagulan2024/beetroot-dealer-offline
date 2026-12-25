@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
-import { Plus, Trash2 } from 'lucide-react'
+import { Trash2 } from 'lucide-react'
 import type { Expense, ExpenseCategory } from '../lib/db'
 import { api } from '../lib/api'
 import { mutate } from '../lib/store'
 import { matches, sum, useAllData } from '../lib/data'
-import { CATEGORIES, CATEGORY_LABELS, fmtDate, inRange, MODE_LABELS, money, rangeFor, rangeLabel } from '../lib/format'
+import { amount, CATEGORIES, CATEGORY_LABELS, fmtDate, inRange, MODE_LABELS, money, rangeFor, rangeLabel } from '../lib/format'
 import { useAuth } from '../lib/auth'
-import { useEntry } from '../components/Entry'
+import { KEYS, useEntry } from '../components/Entry'
 import { Empty, Loading, PageHead, useUi } from '../components/ui'
 import { Table, type Column } from '../components/Table'
 import { DateRangePicker, SearchBox, Toolbar } from '../components/Filters'
@@ -37,15 +37,15 @@ export function ExpensesPage() {
   }
   const columns: Column<Expense>[] = [
     { key: 'date', header: 'Date', cell: (r) => fmtDate(r.date), phone: 'line' },
-    { key: 'to', header: 'Paid to', cell: (r) => <span className="font-semibold text-zinc-900">{r.paidTo}</span>, phone: 'title' },
+    { key: 'to', header: 'Paid to', cell: (r) => <span className="text-zinc-900">{r.paidTo}</span>, phone: 'title' },
     { key: 'cat', header: 'Type', cell: (r) => CATEGORY_LABELS[r.category], phone: 'line' },
     { key: 'mode', header: 'Paid by', cell: (r) => MODE_LABELS[r.mode], phone: 'line' },
     { key: 'note', header: 'Note', cell: (r) => <span className="inline-block max-w-64 truncate align-bottom">{[r.vehicleNo, r.notes].filter(Boolean).join(', ')}</span>, phone: 'line' },
-    { key: 'amount', header: 'Amount', cell: (r) => <span className="font-semibold text-zinc-900">{money(r.amount)}</span>, align: 'right', phone: 'value' },
+    { key: 'amount', header: 'Amount (₹)', cell: (r) => amount(r.amount), align: 'right', phone: 'value' },
   ]
   const add = (
     <button className="btn btn-main" onClick={() => open({ kind: 'expense' })}>
-      <Plus size={18} /> New expense
+      New expense <span className="key">{KEYS.expense}</span>
     </button>
   )
   return (
@@ -79,22 +79,17 @@ export function ExpensesPage() {
       />
       <Toolbar>
         <DateRangePicker value={range} onChange={setRange} />
-        <SearchBox value={q} onChange={setQ} placeholder="Find who was paid, vehicle or note" />
+        <SearchBox value={q} onChange={setQ} placeholder="Search name, vehicle or note" />
       </Toolbar>
-      <div className="grid lg:grid-cols-[17rem_1fr] gap-4 items-start">
-        <div className="sheet py-1" role="group" aria-label="Type of expense">
+      <div className="grid lg:grid-cols-[17rem_minmax(0,1fr)] gap-3 items-start">
+        <div className="sheet" role="group" aria-label="Type of expense">
           {(['all', ...CATEGORIES] as const).map((c) => {
             const n = c === 'all' ? all : sum(found.filter((e) => e.category === c), (e) => e.amount)
             return (
-              <button key={c} aria-pressed={cat === c} onClick={() => setCat(c)} className={`w-full px-4 py-2.5 text-left -outline-offset-2 ${cat === c ? 'bg-iris-50 text-iris-700' : 'hover:bg-zinc-50'}`}>
-                <span className="flex justify-between gap-3 font-semibold">
+              <button key={c} aria-pressed={cat === c} onClick={() => setCat(c)} className={`w-full px-3 py-2.5 md:py-1.5 text-left border-b last:border-b-0 border-zinc-200 -outline-offset-2 ${cat === c ? 'bg-accent-100 text-accent-800 font-semibold' : 'hover:bg-accent-50'}`}>
+                <span className="flex justify-between gap-3">
                   {c === 'all' ? 'All expenses' : CATEGORY_LABELS[c]} <span className="tabular-nums">{money(n)}</span>
                 </span>
-                {c !== 'all' && (
-                  <span className="block h-1.5 mt-1 rounded-full bg-zinc-100">
-                    <span className="block h-full rounded-full bg-iris-500" style={{ width: `${all ? (n / all) * 100 : 0}%` }} />
-                  </span>
-                )}
               </button>
             )
           })}
@@ -105,7 +100,7 @@ export function ExpensesPage() {
             rows={rows}
             rowKey={(r) => r.id!}
             onRowClick={(r) => open({ kind: 'expense', expense: r })}
-            footer={{ date: 'Total', amount: money(total) }}
+            footer={{ date: 'Total', amount: amount(total) }}
             actions={
               isOwner
                 ? (r) => (
@@ -115,7 +110,7 @@ export function ExpensesPage() {
                   )
                 : undefined
             }
-            empty={<Empty title="No expenses here" text="Lorry hire, wages, bags and market fees go here." action={add} />}
+            empty={<Empty title="No expenses here" text="Lorry hire, wages, bags and market fees are entered here." />}
           />
         </div>
       </div>

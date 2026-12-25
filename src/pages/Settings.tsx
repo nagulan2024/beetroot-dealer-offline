@@ -6,12 +6,12 @@ import { api, getToken } from '../lib/api'
 import { mutate, setBusiness, useBusiness, useStore } from '../lib/store'
 import { downloadBlob } from '../lib/export'
 import { today } from '../lib/format'
-import { Choice, Drawer, Field, FormButtons, PageHead, Tag, useUi } from '../components/ui'
+import { Choice, Drawer, Field, FormButtons, PageHead, useUi } from '../components/ui'
 
 export function SettingsPage() {
   const { isOwner } = useAuth()
   return (
-    <div className="max-w-3xl mx-auto">
+    <div className="max-w-3xl">
       <PageHead title="Settings" />
       <Group title="Your business">
         {isOwner && <Business />}
@@ -35,9 +35,11 @@ export function SettingsPage() {
 function Group({ title, children }: { title: string; children: ReactNode }) {
   if (Array.isArray(children) && !children.some(Boolean)) return null
   return (
-    <section className="mb-6">
-      <h2 className="text-lg font-bold text-zinc-900 mb-2">{title}</h2>
-      <div className="sheet divide-y divide-zinc-200">{children}</div>
+    <section className="mb-4">
+      <div className="sheet divide-y divide-zinc-200">
+        <h2 className="bar">{title}</h2>
+        {children}
+      </div>
     </section>
   )
 }
@@ -46,14 +48,14 @@ function Group({ title, children }: { title: string; children: ReactNode }) {
 function Section({ title, text, children }: { title: string; text: string; children: ReactNode }) {
   return (
     <details>
-      <summary className="flex items-center gap-3 px-4 py-3.5 hover:bg-beet-50/60 -outline-offset-2">
-        <span className="flex-1">
-          <span className="block text-lg font-semibold text-zinc-900 leading-tight">{title}</span>
+      <summary className="flex items-center gap-3 px-3 py-2.5 md:py-1.5 hover:bg-accent-50 -outline-offset-2">
+        <span className="flex-1 md:flex gap-4 items-baseline">
+          <span className="block md:w-48 font-semibold text-zinc-900">{title}</span>
           <span className="text-zinc-600">{text}</span>
         </span>
-        <ChevronDown size={20} className="text-zinc-400 shrink-0" />
+        <ChevronDown size={17} className="text-zinc-500 shrink-0" />
       </summary>
-      <div className="px-4 pt-2 pb-5">{children}</div>
+      <div className="px-3 pt-2 pb-4">{children}</div>
     </details>
   )
 }
@@ -80,7 +82,7 @@ function PasswordCheck({ title, text, save, run, onClose }: { title: string; tex
       <p className="mb-5">{text}</p>
       <form id="check-form" onSubmit={submit} className="grid gap-4">
         <Field label="Your password">
-          <input className="input input-big" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
+          <input className="input" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
         </Field>
         {err && <p className="error" role="alert">{err}</p>}
       </form>
@@ -190,8 +192,8 @@ function People() {
               <b className="text-zinc-900">{u.fullName}</b>
               <span className="block text-sm text-zinc-600">{u.username}</span>
             </span>
-            <Tag tone={u.role === 'owner' ? 'beet' : 'plain'}>{u.role === 'owner' ? 'Owner' : 'Staff'}</Tag>
-            {!u.active && <Tag tone="red">Turned off</Tag>}
+            <span className="text-zinc-600">{u.role === 'owner' ? 'Owner' : 'Staff'}</span>
+            {!u.active && <span className="text-red-700">Turned off</span>}
             <button className="btn btn-sm btn-text" onClick={() => setForm(u)}>
               New password
             </button>
@@ -380,7 +382,7 @@ function Phones() {
         <>
           {info.urls.length ? <p>Type this in the phone's browser:</p> : <p>Connect this computer to Wi-Fi to see the address for phones.</p>}
           {info.urls.map((u) => (
-            <p key={u} className="text-2xl font-bold text-beet-800 select-all break-all">
+            <p key={u} className="text-xl font-semibold text-accent-800 select-all break-all">
               {u}
             </p>
           ))}

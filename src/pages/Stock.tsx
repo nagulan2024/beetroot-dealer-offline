@@ -1,13 +1,13 @@
 import { useState } from 'react'
-import { ChevronDown, Plus, Trash2 } from 'lucide-react'
+import { ChevronDown, Trash2 } from 'lucide-react'
 import type { Grade, StockEntry } from '../lib/db'
 import { api } from '../lib/api'
 import { mutate } from '../lib/store'
 import { stockKg, sum, totalsFor, useAllData } from '../lib/data'
-import { fmtDate, GRADE_LABELS, inRange, kg, money, rangeFor, rangeLabel, weight } from '../lib/format'
+import { fmtDate, GRADE_LABELS, inRange, kg, money, rangeFor, rangeLabel } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import { useEntry } from '../components/Entry'
-import { Empty, Figures, Loading, PageHead, Tag, useUi } from '../components/ui'
+import { Empty, Figures, Loading, PageHead, useUi } from '../components/ui'
 import { Table, type Column } from '../components/Table'
 import { DateRangePicker, Toolbar } from '../components/Filters'
 import { ExportMenu } from '../components/ExportMenu'
@@ -36,38 +36,34 @@ export function StockPage() {
   }
   const columns: Column<StockEntry>[] = [
     { key: 'date', header: 'Date', cell: (r) => fmtDate(r.date), phone: 'line' },
-    { key: 'kind', header: 'Kind', cell: (r) => <Tag tone={r.kind === 'waste' ? 'red' : 'leaf'}>{r.kind === 'waste' ? 'Spoiled' : 'Added'}</Tag>, phone: 'title' },
+    { key: 'kind', header: 'Kind', cell: (r) => (r.kind === 'waste' ? 'Spoiled' : 'Added'), phone: 'title' },
     { key: 'reason', header: 'Reason', cell: (r) => r.reason, phone: 'line' },
-    { key: 'kg', header: 'Weight', cell: (r) => <b className="text-zinc-900">{r.kind === 'waste' ? '−' : '+'}{kg(r.kg)}</b>, align: 'right', phone: 'value' },
+    { key: 'kg', header: 'Weight', cell: (r) => `${r.kind === 'waste' ? '−' : '+'} ${kg(r.kg)}`, align: 'right', phone: 'value' },
   ]
   const add = (
-    <button className="btn btn-main h-13 px-6 text-lg" onClick={() => open({ kind: 'stock' })}>
-      <Plus size={18} /> Spoiled or added
+    <button className="btn btn-main" onClick={() => open({ kind: 'stock' })}>
+      New stock entry
     </button>
   )
   return (
     <>
-      <PageHead title="Stock" actions={add} />
-      <div className="sheet px-4 py-4 mb-4">
-        <div className="text-zinc-600">In hand now</div>
-        <div className={`text-5xl font-bold tabular-nums leading-none mt-1 ${now < 0 ? 'text-red-700' : 'text-zinc-900'}`}>{kg(now)}</div>
-        <p className={`mt-2 ${now < 0 ? 'text-red-800' : 'text-zinc-600'}`}>{now < 0 ? 'More was sold than bought. Add the missing purchase, or add the stock you started with.' : 'Buying adds to this. Selling and spoiled beetroot take away.'}</p>
-      </div>
+      <PageHead title="Stock" note={<>In hand now: <b className={now < 0 ? 'text-red-700' : 'text-zinc-900'}>{kg(now)}</b></>} actions={add} />
+      {now < 0 && <p className="error mb-3">Sales are more than purchases. Enter the missing purchase, or add the stock you started with.</p>}
       <Toolbar>
         <DateRangePicker value={range} onChange={setRange} />
       </Toolbar>
       <Figures
         items={[
-          { label: 'Bought', value: weight(t.boughtKg) },
-          { label: 'Added', value: weight(added) },
-          { label: 'Sold', value: weight(t.soldKg) },
-          { label: 'Spoiled', value: weight(t.wasteKg) },
+          { label: 'Purchased', value: kg(t.boughtKg) },
+          { label: 'Added', value: kg(added) },
+          { label: 'Sold', value: kg(t.soldKg) },
+          { label: 'Spoiled', value: kg(t.wasteKg) },
         ]}
       />
-      <div className="grid gap-4">
+      <div className="grid gap-3">
         <section className="sheet">
-          <div className="flex items-center justify-between pl-3 pr-2 pt-2">
-            <h2 className="text-lg font-bold text-zinc-900">Spoiled and added</h2>
+          <div className="bar py-1">
+            <h2>Spoiled and added stock</h2>
             <ExportMenu
               spec={() => ({
                 title: 'Spoiled and added stock',
@@ -97,20 +93,20 @@ export function StockPage() {
                   )
                 : undefined
             }
-            empty={<Empty title="No entries in this period" text="Write down spoiled beetroot here so the stock stays right." />}
+            empty={<Empty title="No entries in this period" text="Enter spoiled beetroot here to keep the stock correct." />}
           />
         </section>
         <details className="sheet overflow-x-auto">
-          <summary className="px-4 h-14 flex items-center justify-between font-semibold text-zinc-900">
-            Bought and sold by size <ChevronDown size={20} />
+          <summary className="bar">
+            Purchases and sales by size <ChevronDown size={17} />
           </summary>
           <table className="w-full">
             <thead>
               <tr>
                 <th className="th">Size</th>
-                <th className="th text-right">Bought</th>
+                <th className="th text-right">Purchased</th>
                 <th className="th text-right">Sold</th>
-                <th className="th text-right">Sold at, per kg</th>
+                <th className="th text-right">Average sale rate per kg</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-200">
@@ -119,7 +115,7 @@ export function StockPage() {
                 const soldKg = sum(sold, (x) => x.netKg)
                 return (
                   <tr key={g}>
-                    <td className="td font-semibold text-zinc-900">{GRADE_LABELS[g]}</td>
+                    <td className="td">{GRADE_LABELS[g]}</td>
                     <td className="td num">{kg(sum(byGrade('purchases', g), (x) => x.netKg))}</td>
                     <td className="td num">{kg(soldKg)}</td>
                     <td className="td num">{soldKg ? money(sum(sold, (x) => x.total) / soldKg) : '-'}</td>

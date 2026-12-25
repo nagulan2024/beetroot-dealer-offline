@@ -1,89 +1,98 @@
-import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { HandCoins, ReceiptIndianRupee, ShoppingBasket, Sprout } from 'lucide-react'
-import { outstanding, stockKg, sum, useAllData } from '../lib/data'
-import { CATEGORY_LABELS, kg, longDate, money, today, weight } from '../lib/format'
-import { useEntry } from '../components/Entry'
-import { Loading } from '../components/ui'
+import { outstanding, stockKg, sum, totalsFor, useAllData } from '../lib/data'
+import { amount, CATEGORY_LABELS, kg, longDate, money, today } from '../lib/format'
+import { useEntry, KEYS } from '../components/Entry'
+import { Empty, Lines, Loading, PageHead, Panel } from '../components/ui'
+import { Table, type Column } from '../components/Table'
 
-/** First page: four big buttons, three numbers, and what was written today. */
+interface Line {
+  id: string
+  at: number
+  type: string
+  bill?: string
+  name: string
+  kg?: number
+  value?: number
+  due?: number
+  go: () => void
+}
+
+/** First page: buttons for a new entry, today's register, and what is pending. */
 export function Home() {
   const data = useAllData()
   const open = useEntry()
   if (!data) return <Loading />
   const day = today()
-  const due = (type: 'customer' | 'supplier') => sum(outstanding(data, type).filter((r) => r.balance > 0), (r) => r.balance)
+  const t = totalsFor(data, { from: day, to: day })
+  const owing = (type: 'customer' | 'supplier') => outstanding(data, type).filter((r) => r.balance > 0.004).sort((a, b) => b.balance - a.balance)
+  const buyers = owing('customer')
+  const farmers = owing('supplier')
   const stock = stockKg(data)
   const on = <T extends { date: string }>(rows: T[]) => rows.filter((r) => r.date === day)
-  const older = (['sales', 'purchases'] as const).flatMap((kind) => data[kind].filter((b) => b.date !== day).flatMap((b) => on(b.payments).map((p) => ({ kind, b, p }))))
-  const lines = [
-    ...on(data.sales).map((b) => ({ at: b.createdAt, dot: 'bg-beet-600', what: 'Sold to', name: b.partyName, more: `${kg(b.netKg)}${b.balance > 0 ? `, ${money(b.balance)} pending` : ', paid'}`, value: money(b.total), go: () => open({ kind: 'bill', of: 'sales', trade: b }) })),
-    ...on(data.purchases).map((b) => ({ at: b.createdAt, dot: 'bg-leaf-500', what: 'Bought from', name: b.partyName, more: `${kg(b.netKg)}${b.balance > 0 ? `, ${money(b.balance)} pending` : ', paid'}`, value: money(b.total), go: () => open({ kind: 'bill', of: 'purchases', trade: b }) })),
-    ...on(data.expenses).map((e) => ({ at: e.createdAt, dot: 'bg-iris-500', what: 'Spent on', name: CATEGORY_LABELS[e.category], more: e.paidTo, value: money(e.amount), go: () => open({ kind: 'expense', expense: e }) })),
-    ...on(data.stock).map((s) => ({ at: s.createdAt, dot: 'bg-zinc-500', what: s.kind === 'waste' ? 'Spoiled' : 'Added to stock', name: '', more: s.reason || '', value: kg(s.kg), go: () => open({ kind: 'stock', entry: s }) })),
-    ...older.map(({ kind, b, p }) => ({ at: 0, dot: 'bg-zinc-800', what: kind === 'sales' ? 'Money from' : 'Money to', name: b.partyName, more: `For bill ${b.billNo}`, value: money(p.amount), go: () => open({ kind: 'bill', of: kind, trade: b }) })),
+  const bills = (['sales', 'purchases'] as const).flatMap((kind) => on(data[kind]).map((b): Line => ({ id: b.billNo, at: b.createdAt, type: kind === 'sales' ? 'Sale' : 'Purchase', bill: b.billNo, name: b.partyName, kg: b.netKg, value: b.total, due: b.balance, go: () => open({ kind: 'bill', of: kind, trade: b }) })))
+  const older = (['sales', 'purchases'] as const).flatMap((kind) => data[kind].filter((b) => b.date !== day).flatMap((b) => on(b.payments).map((p, i): Line => ({ id: `${b.billNo}-${i}`, at: 0, type: kind === 'sales' ? 'Received' : 'Paid', bill: b.billNo, name: b.partyName, value: p.amount, go: () => open({ kind: 'bill', of: kind, trade: b }) }))))
+  const lines: Line[] = [
+    ...bills,
+    ...on(data.expenses).map((e): Line => ({ id: `e${e.id}`, at: e.createdAt, type: 'Expense', name: `${CATEGORY_LABELS[e.category]}, ${e.paidTo}`, value: e.amount, go: () => open({ kind: 'expense', expense: e }) })),
+    ...on(data.stock).map((s): Line => ({ id: `s${s.id}`, at: s.createdAt, type: s.kind === 'waste' ? 'Spoiled' : 'Stock added', name: s.reason || '', kg: s.kg, go: () => open({ kind: 'stock', entry: s }) })),
+    ...older,
   ].sort((a, b) => b.at - a.at)
+  const columns: Column<Line>[] = [
+    { key: 'type', header: 'Type', cell: (r) => r.type, phone: 'line' },
+    { key: 'bill', header: 'Bill no.', cell: (r) => r.bill },
+    { key: 'name', header: 'Name', cell: (r) => <span className="text-zinc-900">{r.name || r.type}</span>, phone: 'title' },
+    { key: 'kg', header: 'Weight', cell: (r) => (r.kg ? kg(r.kg) : ''), align: 'right', phone: 'line' },
+    { key: 'value', header: 'Amount (₹)', cell: (r) => (r.value === undefined ? '' : amount(r.value)), align: 'right', phone: 'value' },
+    { key: 'due', header: 'Pending (₹)', cell: (r) => (r.due && r.due > 0.004 ? <span className="text-red-700">{amount(r.due)}<span className="md:hidden"> pending</span></span> : ''), align: 'right', phone: 'line' },
+  ]
+  const actions = [
+    { text: 'New purchase', key: KEYS.purchases, go: () => open({ kind: 'purchases' }) },
+    { text: 'New sale', key: KEYS.sales, go: () => open({ kind: 'sales' }) },
+    { text: 'Payment', key: KEYS.money, go: () => open({ kind: 'money' }) },
+    { text: 'Expense', key: KEYS.expense, go: () => open({ kind: 'expense' }) },
+  ]
   return (
-    <div className="max-w-4xl mx-auto">
-      <h1 className="text-2xl sm:text-3xl font-bold text-zinc-900 mb-4">{longDate(day)}</h1>
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-        <Big color="bg-leaf-700 hover:bg-leaf-800" icon={<Sprout size={32} />} title="Buy" text="From a farmer" onClick={() => open({ kind: 'purchases' })} />
-        <Big color="bg-beet-700 hover:bg-beet-800" icon={<ShoppingBasket size={32} />} title="Sell" text="To a buyer" onClick={() => open({ kind: 'sales' })} />
-        <Big color="bg-beet-950 hover:bg-beet-900" icon={<HandCoins size={32} />} title="Money" text="Received or paid" onClick={() => open({ kind: 'money' })} />
-        <Big color="bg-iris-700 hover:bg-iris-800" icon={<ReceiptIndianRupee size={32} />} title="Expense" text="Lorry, labour, bags" onClick={() => open({ kind: 'expense' })} />
+    <>
+      <PageHead title={longDate(day)} />
+      <div className="grid grid-cols-2 md:flex gap-2 mb-3">
+        {actions.map((a, i) => (
+          <button key={a.text} className={`btn md:min-w-40 ${i < 2 ? 'btn-main' : 'btn-line'}`} onClick={a.go}>
+            {a.text} <span className="key">{a.key}</span>
+          </button>
+        ))}
       </div>
-      <div className="sheet grid sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-zinc-200 mb-4">
-        <Fact to="/people/buyers" label="Buyers owe you" value={money(due('customer'))} />
-        <Fact to="/people/farmers" label="You owe farmers" value={money(due('supplier'))} />
-        <Fact to="/stock" label="Beetroot in stock" value={weight(stock)} warn={stock < 0} />
-      </div>
-      <section className="sheet">
-        <div className="flex items-center justify-between gap-3 px-4 h-14 border-b border-zinc-200">
-          <h2 className="text-xl font-bold text-zinc-900">Today</h2>
-          <Link to="/day-book" className="font-semibold text-beet-700 py-2 hover:underline">
-            Other days
-          </Link>
+      <div className="grid lg:grid-cols-[minmax(0,1fr)_21rem] gap-3 items-start">
+        <Panel className="max-lg:order-2" title="Today's entries" right={<Link to="/day-book" className="text-accent-700 font-semibold hover:underline">Day book</Link>}>
+          <Table columns={columns} rows={lines} rowKey={(r) => r.id} onRowClick={(r) => r.go()} empty={<Empty title="No entries today" text="Start with New purchase or New sale." />} />
+        </Panel>
+        <div className="grid gap-3">
+          <Panel title="Balance now">
+            <Lines
+              rows={[
+                { label: 'To receive from buyers', to: '/people/buyers', value: money(sum(buyers, (r) => r.balance)), strong: true },
+                { label: 'To pay to farmers', to: '/people/farmers', value: money(sum(farmers, (r) => r.balance)), strong: true },
+                { label: 'Stock in hand', to: '/stock', value: kg(stock), warn: stock < 0, strong: true },
+              ]}
+            />
+          </Panel>
+          <Panel title="Today" className="max-lg:hidden">
+            <Lines
+              rows={[
+                { label: 'Purchases', value: money(t.purchases) },
+                { label: 'Sales', value: money(t.sales) },
+                { label: 'Expenses', value: money(t.expenses) },
+                { label: 'Money received', value: money(t.received) },
+                { label: 'Money paid', value: money(t.paid + t.expenses) },
+              ]}
+            />
+          </Panel>
+          {buyers.length > 0 && (
+            <Panel title="Highest pending buyers" className="max-lg:hidden">
+              <Lines rows={buyers.slice(0, 5).map((r) => ({ label: r.party.name, to: `/people/buyers/${r.party.id}`, value: money(r.balance) }))} />
+            </Panel>
+          )}
         </div>
-        {lines.length ? (
-          <ul className="divide-y divide-zinc-200">
-            {lines.map((l, i) => (
-              <li key={i}>
-                <button onClick={l.go} className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-beet-50/60 -outline-offset-2">
-                  <span className={`size-3 rounded-xs shrink-0 ${l.dot}`} />
-                  <span className="flex-1 min-w-0">
-                    <span className="block truncate">
-                      {l.what} <b className="text-zinc-900">{l.name}</b>
-                    </span>
-                    <span className="block text-sm text-zinc-600 truncate">{l.more}</span>
-                  </span>
-                  <b className="text-lg text-zinc-900 tabular-nums">{l.value}</b>
-                </button>
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="px-4 py-8 text-center text-zinc-600">Nothing written today. Press Buy or Sell to start.</p>
-        )}
-      </section>
-    </div>
-  )
-}
-
-function Big({ color, icon, title, text, onClick }: { color: string; icon: ReactNode; title: string; text: string; onClick: () => void }) {
-  return (
-    <button onClick={onClick} className={`${color} text-white rounded-lg p-4 text-left transition-colors`}>
-      {icon}
-      <span className="block mt-3 text-2xl font-bold leading-tight">{title}</span>
-      <span className="block text-white/85">{text}</span>
-    </button>
-  )
-}
-
-function Fact({ to, label, value, warn }: { to: string; label: string; value: string; warn?: boolean }) {
-  return (
-    <Link to={to} className="flex sm:block items-baseline justify-between gap-3 px-4 py-3 hover:bg-beet-50/60 -outline-offset-2">
-      <span className="text-zinc-600">{label}</span>
-      <span className={`block text-2xl font-bold tabular-nums ${warn ? 'text-red-700' : 'text-zinc-900'}`}>{value}</span>
-    </Link>
+      </div>
+    </>
   )
 }

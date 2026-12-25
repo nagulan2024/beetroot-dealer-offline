@@ -1,14 +1,13 @@
 // Every form for adding or changing an entry opens from here, on any page.
-import { FileDown, HandCoins, Pencil, Printer, Trash2 } from 'lucide-react'
-import { createContext, useCallback, useContext, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import type { Expense, ExpenseCategory, Grade, Party, PartyType, PayMode, RatePer, StockEntry, Trade } from '../lib/db'
 import { api } from '../lib/api'
 import { mutate } from '../lib/store'
 import { useAuth } from '../lib/auth'
 import { billPDF, printBill } from '../lib/bill'
 import { stockKg, sum, useAllData } from '../lib/data'
-import { CATEGORIES, CATEGORY_LABELS, fmtDate, GRADE_LABELS, kg, MODE_LABELS, money, round2, today } from '../lib/format'
-import { Choice, Drawer, Field, FormButtons, useUi } from './ui'
+import { amount, CATEGORIES, CATEGORY_LABELS, fmtDate, GRADE_LABELS, kg, MODE_LABELS, money, round2, today } from '../lib/format'
+import { Choice, Drawer, Field, FormButtons, Lines, useUi } from './ui'
 
 export type TradeKind = 'purchases' | 'sales'
 type Entry =
@@ -22,9 +21,22 @@ type Entry =
 const Ctx = createContext<(e: Entry) => void>(() => {})
 export const useEntry = () => useContext(Ctx)
 
+/** Keys that open a new entry from any page. */
+export const KEYS = { sales: 'F8', purchases: 'F9', money: 'F2', expense: 'F4' } as const
+
 export function EntryProvider({ children }: { children: ReactNode }) {
   const [e, setE] = useState<Entry | null>(null)
   const close = useCallback(() => setE(null), [])
+  useEffect(() => {
+    const onKey = (k: KeyboardEvent) => {
+      const kind = (Object.keys(KEYS) as (keyof typeof KEYS)[]).find((x) => KEYS[x] === k.key)
+      if (!kind || k.altKey || k.ctrlKey || k.metaKey || k.shiftKey) return
+      k.preventDefault()
+      if (!k.repeat && !document.querySelector('[role=dialog], [role=alertdialog]')) setE({ kind })
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [])
   return (
     <Ctx.Provider value={setE}>
       {children}
@@ -99,13 +111,13 @@ function TradeForm({ kind, trade, date, onClose }: { kind: TradeKind; trade?: Tr
 
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    if (!name) return setErr(`Write the ${who.toLowerCase()}`)
-    if (!(n(f.grossKg) > 0)) return setErr('Write the weight in kg')
+    if (!name) return setErr(`Enter the ${who.toLowerCase()}`)
+    if (!(n(f.grossKg) > 0)) return setErr('Enter the weight in kg')
     if (!(net > 0)) return setErr('Less weight must be smaller than the weight')
-    if (!(n(f.rate) > 0)) return setErr('Write the rate')
-    if (f.ratePer === 'bag' && !n(f.bags)) return setErr('The rate is for one bag, so write how many bags')
-    if (!pay) return setErr('Choose if the money is paid')
-    if (pay === 'part' && !(paid > 0 && paid <= total)) return setErr(`Write how much is paid, up to ${money(total)}`)
+    if (!(n(f.rate) > 0)) return setErr('Enter the rate')
+    if (f.ratePer === 'bag' && !n(f.bags)) return setErr('The rate is per bag, so enter the number of bags')
+    if (!pay) return setErr('Choose the payment')
+    if (pay === 'part' && !(paid > 0 && paid <= total)) return setErr(`Enter the amount paid, up to ${money(total)}`)
     // The server works out net weight, total and balance again and gives the bill number.
     const body = { ...f, partyName: name, bags: n(f.bags), grossKg: n(f.grossKg), lessKg: n(f.lessKg), rate: n(f.rate), paid }
     save(
@@ -116,78 +128,92 @@ function TradeForm({ kind, trade, date, onClose }: { kind: TradeKind; trade?: Tr
   return (
     <Drawer
       form
+      wide
       onClose={onClose}
-      title={trade ? `Change bill ${trade.billNo}` : sale ? 'Sell' : 'Buy'}
+      title={trade ? `Edit bill ${trade.billNo}` : sale ? 'New sale' : 'New purchase'}
       footer={
         <>
-          <div className="flex items-baseline justify-between mb-3 text-zinc-900">
-            <span className="text-lg">{f.lessKg ? `${kg(Math.max(0, net))}, total` : 'Total'}</span>
-            <b className="text-3xl tabular-nums">{money(total)}</b>
-          </div>
           <ErrorLine text={err} />
-          <div className={err ? 'mt-3' : ''}>
-            <FormButtons form="trade-form" onClose={onClose} save="Save" busy={busy} />
+          <div className={`flex flex-wrap items-center justify-between gap-x-6 gap-y-3 ${err ? 'mt-3' : ''}`}>
+            <div className="flex items-baseline justify-between gap-3 max-sm:w-full text-zinc-900">
+              Bill total <b className="text-3xl tabular-nums font-semibold">{money(total)}</b>
+            </div>
+            <div className="max-sm:w-full">
+              <FormButtons form="trade-form" onClose={onClose} save="Save" busy={busy} />
+            </div>
           </div>
         </>
       }
     >
-      <form id="trade-form" onSubmit={submit} noValidate className="grid grid-cols-2 gap-x-3 gap-y-5">
-        <Field label={who} className="col-span-2" hint={isNew ? 'New name. It will be saved.' : undefined}>
-          <input className="input input-big" list="party-names" value={f.partyName} onChange={set('partyName')} autoComplete="off" autoFocus={!trade} />
+      <form id="trade-form" onSubmit={submit} onChange={() => setErr('')} noValidate className="grid grid-cols-2 sm:grid-cols-6 gap-x-3 gap-y-4">
+        <Field label={who} className="col-span-2 sm:col-span-4" hint={isNew ? 'New name. An account will be opened.' : undefined}>
+          <input className="input" list="party-names" value={f.partyName} onChange={set('partyName')} autoComplete="off" autoFocus={!trade} />
           <datalist id="party-names">
             {names.map((p) => (
               <option key={p.id} value={p.name} />
             ))}
           </datalist>
         </Field>
-        <Field label="Weight (kg)">
-          <input {...number} step="0.001" className="input input-big" value={f.grossKg} onChange={set('grossKg')} />
+        <Field label="Bill date" className="col-span-2">
+          <input type="date" data-skip className="input" value={f.date} onChange={set('date')} required />
         </Field>
-        <Field label={`Rate for 1 ${f.ratePer} (₹)`}>
-          <input {...number} step="0.01" className="input input-big" value={f.rate} onChange={set('rate')} />
+        <Field label="Weight (kg)" className="sm:col-span-2">
+          <input {...number} step="0.001" className="input" value={f.grossKg} onChange={set('grossKg')} />
         </Field>
-        {sale && net > inHand && <p className="col-span-2 -mt-2 text-sm text-red-800">Stock shows only {kg(inHand)}. You can still save.</p>}
-        <div className="col-span-2">
-          <span className="label">{sale ? 'Did the buyer pay?' : 'Did you pay the farmer?'}</span>
-          <Choice wide label="Paid or not" value={pay} onChange={setPay} options={[{ value: 'full', label: 'Full' }, { value: 'part', label: 'Some' }, { value: 'none', label: 'Not yet' }]} />
+        <Field label={`Rate per ${f.ratePer} (₹)`} className="sm:col-span-2">
+          <input {...number} step="0.01" className="input" value={f.rate} onChange={set('rate')} />
+        </Field>
+        <div className="max-sm:hidden sm:col-span-2">
+          <span className="label">{n(f.lessKg) ? `Amount for ${kg(Math.max(0, net))}` : 'Amount (₹)'}</span>
+          <output className="block h-[34px] leading-8 px-2 border border-zinc-300 rounded-md bg-zinc-100 text-right tabular-nums">{amount(total)}</output>
         </div>
-        {pay === 'part' && (
-          <Field label={sale ? 'How much did you get? (₹)' : 'How much did you pay? (₹)'} className="col-span-2" hint={paid > 0 && paid <= total ? `${money(total - paid)} still pending` : undefined}>
-            <input {...number} step="0.01" className="input input-big" value={part} onChange={(e) => setPart(e.target.value)} autoFocus={!trade} />
-          </Field>
-        )}
+        {sale && net > inHand && <p className="col-span-full -mt-2 text-sm text-red-800">Stock in hand is only {kg(inHand)}. You can still save.</p>}
+        <div className="col-span-2 sm:col-span-3">
+          <span className="label">Payment</span>
+          <Choice wide label="Payment" value={pay} onChange={setPay} options={[{ value: 'full', label: 'Full' }, { value: 'part', label: 'Part' }, { value: 'none', label: 'Not paid' }]} />
+        </div>
         {(pay === 'full' || pay === 'part') && (
-          <div className="col-span-2">
+          <div className="col-span-2 sm:col-span-3">
             <span className="label">Paid by</span>
             <ModeChoice value={f.mode} onChange={(mode) => setF({ ...f, mode })} />
           </div>
         )}
-        <button type="button" className="col-span-2 btn btn-text text-beet-700 justify-start -mx-4" onClick={() => setMore(!more)} aria-expanded={more}>
-          {more ? 'Hide details' : 'More details: date, bags, less weight, size'}
+        {pay === 'part' && (
+          <Field label={`${sale ? 'Amount received' : 'Amount paid'} (₹)`} className="col-span-2 sm:col-span-3" hint={paid > 0 && paid <= total ? `${money(total - paid)} pending` : undefined}>
+            <input {...number} step="0.01" className="input" value={part} onChange={(e) => setPart(e.target.value)} />
+          </Field>
+        )}
+        <button type="button" className="col-span-full justify-self-start h-9 font-semibold text-accent-700 hover:underline" onClick={() => setMore(!more)} aria-expanded={more}>
+          {more ? 'Hide more details' : 'More details (bags, less weight, size, vehicle)'}
         </button>
         {more && (
           <>
-            <Field label="Date">
-              <input type="date" className="input" value={f.date} onChange={set('date')} required />
-            </Field>
-            <Field label="Number of bags">
+            <Field label="Bags" className="sm:col-span-2">
               <input {...number} inputMode="numeric" step="1" className="input" value={f.bags} onChange={set('bags')} />
             </Field>
-            <Field label="Less weight (kg)" hint="Soil, leaves, damaged">
-              <input {...number} step="0.001" className="input" value={f.lessKg} onChange={set('lessKg')} />
+            <Field label="Less weight (kg)" className="sm:col-span-2">
+              <input {...number} step="0.001" className="input" value={f.lessKg} onChange={set('lessKg')} title="Soil, leaves, damaged" />
             </Field>
-            <Field label="Vehicle number">
+            <Field label="Rate per" className="sm:col-span-2">
+              <select className="input" value={f.ratePer} onChange={set('ratePer')}>
+                <option value="kg">Kg</option>
+                <option value="bag">Bag</option>
+                <option value="ton">Ton</option>
+              </select>
+            </Field>
+            <Field label="Size" className="sm:col-span-2">
+              <select className="input" value={f.grade} onChange={set('grade')}>
+                {options(GRADE_LABELS).map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="Vehicle no." className="col-span-2">
               <input className="input uppercase" value={f.vehicleNo} onChange={set('vehicleNo')} />
             </Field>
-            <div className="col-span-2">
-              <span className="label">Rate is for one</span>
-              <Choice wide label="Rate is for one" value={f.ratePer} onChange={(ratePer) => setF({ ...f, ratePer })} options={[{ value: 'kg', label: 'Kg' }, { value: 'bag', label: 'Bag' }, { value: 'ton', label: 'Ton' }]} />
-            </div>
-            <div className="col-span-2">
-              <span className="label">Beetroot size</span>
-              <Choice wide label="Beetroot size" value={f.grade} onChange={(grade) => setF({ ...f, grade })} options={options(GRADE_LABELS) as { value: Grade; label: string }[]} />
-            </div>
-            <Field label="Note" className="col-span-2">
+            <Field label="Note" className="col-span-full">
               <input className="input" value={f.notes} onChange={set('notes')} />
             </Field>
           </>
@@ -220,60 +246,52 @@ function BillView({ of, trade: opened, onClose }: { of: TradeKind; trade: Trade;
     ['Weight', kg(t.grossKg)],
     ...(t.lessKg ? ([['Less weight', kg(t.lessKg)], ['Net weight', kg(t.netKg)]] as [string, string][]) : []),
     ...(t.bags ? ([['Bags', t.bags]] as [string, number][]) : []),
-    ['Rate', `${money(t.rate)} for 1 ${t.ratePer}`],
+    ['Rate', `${money(t.rate)} per ${t.ratePer}`],
     ...(t.grade !== 'mixed' ? ([['Size', GRADE_LABELS[t.grade]]] as [string, string][]) : []),
     ...(t.vehicleNo ? ([['Vehicle', t.vehicleNo]] as [string, string][]) : []),
     ...(t.notes ? ([['Note', t.notes]] as [string, string][]) : []),
-    ['Total', <b key="t" className="text-zinc-900">{money(t.total)}</b>],
   ]
+  const due = t.balance > 0.004
   return (
     <Drawer
       onClose={onClose}
-      title={`Bill ${t.billNo}`}
+      title={`${sale ? 'Sales' : 'Purchase'} bill ${t.billNo}`}
       footer={
-        <div className="grid grid-cols-2 gap-2">
-          {t.balance > 0.004 && (
-            <button className="btn btn-main h-13 text-lg col-span-2" onClick={() => open({ kind: 'money', type: sale ? 'customer' : 'supplier', partyId: t.partyId, bill: t })}>
-              <HandCoins size={20} /> {sale ? 'Receive money' : 'Pay money'}
+        <div className="flex flex-wrap gap-2">
+          {due && (
+            <button className="btn btn-main max-sm:w-full" onClick={() => open({ kind: 'money', type: sale ? 'customer' : 'supplier', partyId: t.partyId, bill: t })}>
+              {sale ? 'Receive payment' : 'Make payment'}
             </button>
           )}
-          <button className="btn btn-line" onClick={() => printBill(t, of)}>
-            <Printer size={18} /> Print
+          <button className="btn btn-line max-sm:flex-1" onClick={() => printBill(t, of)}>
+            Print
           </button>
-          <button className="btn btn-line" onClick={() => billPDF(t, of).catch((e: Error) => toast(e.message, 'error'))}>
-            <FileDown size={18} /> PDF
+          <button className="btn btn-line max-sm:flex-1" onClick={() => billPDF(t, of).catch((e: Error) => toast(e.message, 'error'))}>
+            PDF
           </button>
-          <button className={`btn btn-line ${isOwner ? '' : 'col-span-2'}`} onClick={() => open({ kind: of, trade: t })}>
-            <Pencil size={18} /> Change
+          <button className="btn btn-line max-sm:flex-1" onClick={() => open({ kind: of, trade: t })}>
+            Edit
           </button>
           {isOwner && (
-            <button className="btn btn-line text-red-700" onClick={remove}>
-              <Trash2 size={18} /> Delete
+            <button className="btn btn-line text-red-700 max-sm:flex-1 sm:ml-auto" onClick={remove}>
+              Delete
             </button>
           )}
         </div>
       }
     >
-      <p className="text-zinc-600">{sale ? 'Sold to' : 'Bought from'}</p>
-      <p className="text-2xl font-bold text-zinc-900 leading-tight">{t.partyName}</p>
-      <p className={`mt-3 rounded-md px-4 py-3 text-lg font-bold ${t.balance > 0.004 ? 'bg-red-50 text-red-800' : 'bg-leaf-50 text-leaf-700'}`}>{t.balance > 0.004 ? `${money(t.balance)} pending` : 'Fully paid'}</p>
-      <dl className="mt-3 divide-y divide-zinc-200">
-        {facts.map(([k, v]) => (
-          <div key={k} className="flex justify-between gap-4 py-2.5">
-            <dt className="text-zinc-600">{k}</dt>
-            <dd className="text-right tabular-nums">{v}</dd>
-          </div>
-        ))}
-        {t.payments.map((p, i) => (
-          <div key={i} className="flex justify-between gap-4 py-2.5">
-            <dt className="text-zinc-600">
-              {sale ? 'Received' : 'Paid'} {fmtDate(p.date)}, {MODE_LABELS[p.mode]}
-              {p.note ? ` (${p.note})` : ''}
-            </dt>
-            <dd className="tabular-nums">{money(p.amount)}</dd>
-          </div>
-        ))}
-      </dl>
+      <p className="text-sm text-zinc-600">{sale ? 'Buyer' : 'Farmer'}</p>
+      <p className="text-xl font-semibold text-zinc-900 mb-3">{t.partyName}</p>
+      <div className="border border-zinc-300">
+        <Lines
+          rows={[
+            ...facts.map(([label, value]) => ({ label, value })),
+            { label: 'Total', value: money(t.total), strong: true },
+            ...t.payments.map((p) => ({ label: `${sale ? 'Received' : 'Paid'} ${fmtDate(p.date)}, ${MODE_LABELS[p.mode]}${p.note ? ` (${p.note})` : ''}`, value: money(p.amount) })),
+            { label: 'Pending', value: due ? money(t.balance) : 'Nil', warn: due, strong: true },
+          ]}
+        />
+      </div>
     </Drawer>
   )
 }
@@ -293,15 +311,15 @@ function MoneyForm({ type: startType, partyId, bill, onClose }: { type?: PartyTy
     e.preventDefault()
     const amount = round2(Number(f.amount) || 0)
     if (!chosen) return setErr(`Choose the ${buyer ? 'buyer' : 'farmer'}`)
-    if (amount <= 0) return setErr('Write the amount')
+    if (amount <= 0) return setErr('Enter the amount')
     if (amount > chosen.due) return setErr(`Only ${money(chosen.due)} is pending on bills`)
     save(() => (bill ? api(`/trades/${buyer ? 'sales' : 'purchases'}/${bill.id}/payments`, { body: { ...f, amount } }) : api(`/parties/${chosen.id}/pay`, { body: { ...f, amount } })), () => `${money(amount)} ${buyer ? 'received from' : 'paid to'} ${chosen.name}`)
   }
   return (
-    <Drawer form onClose={onClose} title={partyId ? (buyer ? 'Receive money' : 'Pay money') : 'Money'} footer={<FormButtons form="money-form" onClose={onClose} save="Save" busy={busy} />}>
-      <form id="money-form" onSubmit={submit} noValidate className="grid gap-5">
+    <Drawer form onClose={onClose} title={buyer ? 'Payment received' : 'Payment made'} footer={<FormButtons form="money-form" onClose={onClose} save="Save" busy={busy} />}>
+      <form id="money-form" onSubmit={submit} noValidate className="grid gap-4">
         {partyId ? (
-          <p className="text-2xl font-bold text-zinc-900">
+          <p className="text-xl font-semibold text-zinc-900">
             {chosen?.name}
             <span className="block text-base font-normal text-zinc-600">{bill ? `Bill ${bill.billNo} of ${fmtDate(bill.date)}` : 'All pending bills, oldest first'}</span>
           </p>
@@ -316,18 +334,18 @@ function MoneyForm({ type: startType, partyId, bill, onClose }: { type?: PartyTy
                 setId('')
                 setF({ ...f, amount: '' })
               }}
-              options={[{ value: 'customer', label: 'I got money' }, { value: 'supplier', label: 'I paid money' }]}
+              options={[{ value: 'customer', label: 'Received' }, { value: 'supplier', label: 'Paid' }]}
             />
-            <Field label={buyer ? 'From which buyer?' : 'To which farmer?'} hint={people.length ? undefined : 'No bills are pending.'}>
+            <Field label={buyer ? 'Buyer' : 'Farmer'} hint={people.length ? undefined : 'No bills are pending.'}>
               <select
-                className="input input-big"
+                className="input"
                 value={id}
                 onChange={(e) => {
                   setId(e.target.value)
                   setF({ ...f, amount: String(people.find((p) => String(p.id) === e.target.value)?.due || '') })
                 }}
               >
-                <option value="">Choose a name</option>
+                <option value="">Select a name</option>
                 {people.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}, {money(p.due)} pending
@@ -337,8 +355,8 @@ function MoneyForm({ type: startType, partyId, bill, onClose }: { type?: PartyTy
             </Field>
           </>
         )}
-        <Field label="Amount (₹)" hint={chosen && `${money(chosen.due)} is pending. Write less if only some was paid.`}>
-          <input {...number} step="0.01" className="input input-big" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
+        <Field label="Amount (₹)" hint={chosen && `${money(chosen.due)} pending. Change the amount for a part payment.`}>
+          <input {...number} step="0.01" className="input" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
         </Field>
         <div>
           <span className="label">Paid by</span>
@@ -370,26 +388,25 @@ function ExpenseForm({ expense, date, onClose }: { expense?: Expense; date?: str
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const amount = round2(Number(f.amount) || 0)
-    if (!f.paidTo.trim()) return setErr('Enter who was paid')
+    if (!f.paidTo.trim()) return setErr('Enter the name paid to')
     if (amount <= 0) return setErr('Amount must be more than 0')
     const body = { ...f, amount }
     save(() => (expense ? api(`/expenses/${expense.id}`, { method: 'PUT', body }) : api('/expenses', { body })), () => 'Expense saved')
   }
   return (
-    <Drawer form onClose={onClose} title={expense ? 'Change expense' : 'New expense'} footer={<FormButtons form="exp-form" onClose={onClose} save="Save expense" busy={busy} />}>
+    <Drawer form onClose={onClose} title={expense ? 'Edit expense' : 'New expense'} footer={<FormButtons form="exp-form" onClose={onClose} save="Save" busy={busy} />}>
       <form id="exp-form" onSubmit={submit} className="grid grid-cols-2 gap-x-3 gap-y-4">
-        <fieldset className="col-span-2">
-          <legend className="label">Type</legend>
-          <div className="flex flex-wrap gap-2">
+        <Field label="Type of expense" className="col-span-2">
+          <select className="input" value={f.category} onChange={set('category')} autoFocus={!expense}>
             {CATEGORIES.map((c) => (
-              <button type="button" key={c} aria-pressed={f.category === c} onClick={() => setF({ ...f, category: c })} className={`btn btn-sm ${f.category === c ? 'bg-beet-900 text-white' : 'btn-line'}`}>
+              <option key={c} value={c}>
                 {CATEGORY_LABELS[c]}
-              </button>
+              </option>
             ))}
-          </div>
-        </fieldset>
+          </select>
+        </Field>
         <Field label="Amount (₹)">
-          <input {...number} step="0.01" className="input" value={f.amount} onChange={set('amount')} required autoFocus={!expense} />
+          <input {...number} step="0.01" className="input" value={f.amount} onChange={set('amount')} required />
         </Field>
         <Field label="Date">
           <input type="date" className="input" value={f.date} onChange={set('date')} required />
@@ -407,11 +424,11 @@ function ExpenseForm({ expense, date, onClose }: { expense?: Expense; date?: str
           <ModeChoice value={f.mode} onChange={(mode) => setF({ ...f, mode })} />
         </div>
         {f.category === 'lorry' && (
-          <Field label="Vehicle (optional)" className="col-span-2">
+          <Field label="Vehicle" className="col-span-2">
             <input className="input uppercase" value={f.vehicleNo} onChange={set('vehicleNo')} />
           </Field>
         )}
-        <Field label="Note (optional)" className="col-span-2">
+        <Field label="Note" className="col-span-2">
           <textarea className="input" rows={2} value={f.notes} onChange={set('notes')} />
         </Field>
         <div className="col-span-2">
@@ -433,7 +450,7 @@ function StockForm({ entry, date, onClose }: { entry?: StockEntry; date?: string
     save(() => (entry ? api(`/stock/${entry.id}`, { method: 'PUT', body }) : api('/stock', { body })), () => (f.kind === 'waste' ? `${kg(n)} taken out of stock` : `${kg(n)} added to stock`))
   }
   return (
-    <Drawer form onClose={onClose} title={entry ? 'Change stock entry' : 'Spoiled or added stock'} footer={<FormButtons form="stock-form" onClose={onClose} save="Save" busy={busy} />}>
+    <Drawer form onClose={onClose} title={entry ? 'Edit stock entry' : 'Stock entry'} footer={<FormButtons form="stock-form" onClose={onClose} save="Save" busy={busy} />}>
       <form id="stock-form" onSubmit={submit} className="grid gap-4">
         <div>
           <Choice wide label="Kind" value={f.kind} onChange={(kind) => setF({ ...f, kind })} options={[{ value: 'waste', label: 'Spoiled (out)' }, { value: 'add', label: 'Added (in)' }]} />
@@ -445,7 +462,7 @@ function StockForm({ entry, date, onClose }: { entry?: StockEntry; date?: string
         <Field label="Date">
           <input type="date" className="input" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} required />
         </Field>
-        <Field label="Reason (optional)">
+        <Field label="Reason">
           <input className="input" value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} />
         </Field>
         <ErrorLine text={err} />
@@ -466,7 +483,7 @@ function PartyForm({ type, party, onClose }: { type: PartyType; party?: Party; o
     save(() => (party ? api(`/parties/${party.id}`, { method: 'PUT', body }) : api('/parties', { body })), () => `${f.name.trim()} saved`)
   }
   return (
-    <Drawer form onClose={onClose} title={party ? `Change ${who}` : `New ${who}`} footer={<FormButtons form="party-form" onClose={onClose} save={`Save ${who}`} busy={busy} />}>
+    <Drawer form onClose={onClose} title={party ? `Edit ${who}` : `New ${who}`} footer={<FormButtons form="party-form" onClose={onClose} save="Save" busy={busy} />}>
       <form id="party-form" onSubmit={submit} className="grid gap-4">
         <Field label="Name">
           <input className="input" value={f.name} onChange={set('name')} required autoFocus />

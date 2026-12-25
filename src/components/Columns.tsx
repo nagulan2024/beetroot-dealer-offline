@@ -46,7 +46,7 @@ export function Columns({ data, series, title }: { data: ({ label: string } & Re
               {series.map((s, j) => {
                 const h = Math.max(0, ((Number(d[s.key]) || 0) / top) * plotH)
                 const x = x0 + j * (bar + 2)
-                const r = Math.min(4, h, bar / 2)
+                const r = Math.min(2, h, bar / 2)
                 const b = T + plotH
                 return h > 0 && <path key={s.key} d={`M${x} ${b}V${b - h + r}q0 ${-r} ${r} ${-r}h${bar - 2 * r}q${r} 0 ${r} ${r}V${b}Z`} fill={s.color} />
               })}
