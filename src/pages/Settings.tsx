@@ -6,6 +6,7 @@ import { api, getToken } from '../lib/api'
 import { mutate, setBusiness, useBusiness, useStore } from '../lib/store'
 import { downloadBlob } from '../lib/export'
 import { today } from '../lib/format'
+import { ChargeLines } from '../components/Entry'
 import { Choice, Drawer, Field, FormButtons, PageHead, useUi } from '../components/ui'
 
 export function SettingsPage() {
@@ -15,7 +16,9 @@ export function SettingsPage() {
       <PageHead title="Settings" />
       <Group title="Your business">
         {isOwner && <Business />}
+        {isOwner && <UsualCharges />}
         {isOwner && <Backup />}
+        {isOwner && <AutoBackup />}
       </Group>
       <Group title="Security">
         <MyPassword />
@@ -122,6 +125,123 @@ function Business() {
           <input className="input" value={f.address || ''} onChange={set('address')} />
         </Field>
         <button className="btn btn-main justify-self-start">Save details</button>
+      </form>
+    </Section>
+  )
+}
+
+/** Lines that every new bill starts with, so they need not be typed each time. */
+function UsualCharges() {
+  const { toast } = useUi()
+  const { data } = useStore()
+  type Lines = Parameters<typeof ChargeLines>[0]['lines']
+  const [f, setF] = useState<Record<'sales' | 'purchases', Lines>>()
+  if (!data) return null
+  const from = (k: 'sales' | 'purchases') => data.defaultCharges[k].map((c) => ({ ...c, amount: c.amount ? String(c.amount) : '' }))
+  const v = f || { sales: from('sales'), purchases: from('purchases') }
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    try {
+      await mutate(() => api('/settings/charges', { method: 'PUT', body: v }))
+      setF(undefined)
+      toast('Usual charges saved')
+    } catch (err) {
+      toast((err as Error).message, 'error')
+    }
+  }
+  return (
+    <Section title="Usual bill charges" text="Loading, commission and others on every new bill">
+      <p className="mb-3">Leave the amount empty if it is different on each bill. Old bills do not change.</p>
+      <form onSubmit={save} className="grid md:grid-cols-2 gap-x-6 gap-y-4 items-start">
+        {(['sales', 'purchases'] as const).map((k) => (
+          <div key={k} className="grid gap-2 justify-items-start">
+            <h3 className="font-semibold text-zinc-900">{k === 'sales' ? 'Sales bills' : 'Purchase bills'}</h3>
+            <div className="w-full">
+              <ChargeLines lines={v[k]} onChange={(lines) => setF({ ...v, [k]: lines })} />
+            </div>
+            {v[k].length < 10 && (
+              <button type="button" className="btn btn-line" onClick={() => setF({ ...v, [k]: [...v[k], { label: '', amount: '', sign: 1 }] })}>
+                <Plus size={17} /> Add charge
+              </button>
+            )}
+          </div>
+        ))}
+        <button className="btn btn-main justify-self-start">Save charges</button>
+      </form>
+    </Section>
+  )
+}
+
+interface AutoStatus {
+  every: string
+  folder: string
+  keep: number
+  last: { at?: number; file?: string; error?: string; errorAt?: number }
+  nextAt: number | null
+}
+const EVERY = { off: 'Off', daily: 'Every day', weekly: 'Every week', '2weeks': 'Every 2 weeks', '4weeks': 'Every 4 weeks' }
+
+function AutoBackup() {
+  const { toast } = useUi()
+  const [s, setS] = useState<AutoStatus>()
+  const [f, setF] = useState({ every: 'off', folder: '', keep: '10' })
+  const load = (x: AutoStatus) => {
+    setS(x)
+    setF({ every: x.every, folder: x.folder, keep: String(x.keep) })
+  }
+  useEffect(() => void api<AutoStatus>('/auto-backup').then(load).catch(() => {}), [])
+  if (!s) return null
+  const act = async (now: boolean) => {
+    try {
+      let r = await api<AutoStatus>('/auto-backup', { method: 'PUT', body: { ...f, keep: Number(f.keep) } })
+      if (now) r = await api<AutoStatus>('/auto-backup/run', { body: {} })
+      load(r)
+      toast(now ? 'Backup saved in the folder' : 'Automatic backup saved')
+    } catch (e) {
+      toast((e as Error).message, 'error')
+      api<AutoStatus>('/auto-backup').then(setS).catch(() => {})
+    }
+  }
+  const when = (t: number) => new Date(t).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })
+  return (
+    <Section title="Automatic backup" text={s.every === 'off' ? 'Off' : `${EVERY[s.every as keyof typeof EVERY]}, saved in a folder on this computer`}>
+      {s.last.error && (
+        <p className="error mb-3" role="alert">
+          The last backup failed: {s.last.error}
+        </p>
+      )}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          act(false)
+        }}
+        className="grid sm:grid-cols-2 gap-4"
+      >
+        <Field label="How often">
+          <select className="input" value={f.every} onChange={(e) => setF({ ...f, every: e.target.value })}>
+            {Object.entries(EVERY).map(([k, v]) => (
+              <option key={k} value={k}>
+                {v}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Backups to keep" hint="The oldest ones are deleted after this many.">
+          <input className="input" type="number" min="1" max="100" value={f.keep} onChange={(e) => setF({ ...f, keep: e.target.value })} required />
+        </Field>
+        <Field label="Folder" className="sm:col-span-2" hint="Use a pen drive or a second disk if you can, for example E:\BeetrootBackup. A backup on the same disk is lost if that disk breaks.">
+          <input className="input" value={f.folder} onChange={(e) => setF({ ...f, folder: e.target.value })} required />
+        </Field>
+        <p className="sm:col-span-2 text-zinc-600">
+          Last saved: {s.last.at ? when(s.last.at) : 'never'}
+          {s.nextAt !== null && `. Next: ${s.nextAt <= Date.now() ? 'within 15 minutes' : `after ${when(s.nextAt)}`}, while the app is running.`}
+        </p>
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <button className="btn btn-main">Save</button>
+          <button type="button" className="btn btn-line" onClick={() => act(true)}>
+            Save and back up now
+          </button>
+        </div>
       </form>
     </Section>
   )
@@ -321,7 +441,7 @@ function Entries() {
   const [busy, setBusy] = useState(false)
   const [asking, setAsking] = useState(false)
   if (!data) return null
-  const count = data.parties.length + data.expenses.length + data.stock.length
+  const count = data.parties.length + data.expenses.length + data.stock.length + data.capital.length + data.bankAccounts.length
   const sample = async () => {
     setBusy(true)
     try {
@@ -349,7 +469,7 @@ function Entries() {
       {asking && (
         <PasswordCheck
           title="Delete all entries?"
-          text="Every bill, payment, expense, stock entry, farmer and buyer will be deleted for good. Logins and business details stay."
+          text="Every bill, payment, expense, stock entry, farmer, buyer, bank account and capital entry will be deleted for good. Logins and business details stay."
           save="Delete all entries"
           onClose={() => setAsking(false)}
           run={async (password) => {

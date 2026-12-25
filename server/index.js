@@ -7,6 +7,7 @@ import { exec } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { openDb } from './db.js'
 import { createApp } from './app.js'
+import { startAutoBackup } from './backup.js'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const PORT = Number(process.env.PORT) || 3200
@@ -21,6 +22,7 @@ if (major < 22 || (major === 22 && minor < 13)) {
 
 const db = openDb(DB_FILE)
 const app = createApp(db, { dbFile: DB_FILE })
+startAutoBackup(db, DB_FILE)
 
 if (fs.existsSync(path.join(DIST, 'index.html'))) {
   app.use(express.static(DIST, { index: 'index.html', maxAge: '1h', setHeaders: (res, file) => file.endsWith('index.html') && res.setHeader('Cache-Control', 'no-cache') }))

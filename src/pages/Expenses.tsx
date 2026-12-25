@@ -4,7 +4,7 @@ import type { Expense, ExpenseCategory } from '../lib/db'
 import { api } from '../lib/api'
 import { mutate } from '../lib/store'
 import { matches, sum, useAllData } from '../lib/data'
-import { amount, CATEGORIES, CATEGORY_LABELS, fmtDate, inRange, MODE_LABELS, money, rangeFor, rangeLabel } from '../lib/format'
+import { amount, CATEGORIES, CATEGORY_LABELS, fmtDate, inRange, money, paidBy, rangeFor, rangeLabel } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import { KEYS, useEntry } from '../components/Entry'
 import { Empty, Loading, PageHead, useUi } from '../components/ui'
@@ -39,7 +39,7 @@ export function ExpensesPage() {
     { key: 'date', header: 'Date', cell: (r) => fmtDate(r.date), phone: 'line' },
     { key: 'to', header: 'Paid to', cell: (r) => <span className="text-zinc-900">{r.paidTo}</span>, phone: 'title' },
     { key: 'cat', header: 'Type', cell: (r) => CATEGORY_LABELS[r.category], phone: 'line' },
-    { key: 'mode', header: 'Paid by', cell: (r) => MODE_LABELS[r.mode], phone: 'line' },
+    { key: 'mode', header: 'Paid by', cell: (r) => paidBy(r, data.bankAccounts), phone: 'line' },
     { key: 'note', header: 'Note', cell: (r) => <span className="inline-block max-w-64 truncate align-bottom">{[r.vehicleNo, r.notes].filter(Boolean).join(', ')}</span>, phone: 'line' },
     { key: 'amount', header: 'Amount (₹)', cell: (r) => amount(r.amount), align: 'right', phone: 'value' },
   ]
@@ -65,7 +65,7 @@ export function ExpensesPage() {
                   { header: 'Date', value: (r) => r.date, type: 'date' },
                   { header: 'Type', value: (r) => CATEGORY_LABELS[r.category] },
                   { header: 'Paid to', value: (r) => r.paidTo },
-                  { header: 'Mode', value: (r) => MODE_LABELS[r.mode] },
+                  { header: 'Mode', value: (r) => paidBy(r, data.bankAccounts) },
                   { header: 'Vehicle', value: (r) => r.vehicleNo || '' },
                   { header: 'Note', value: (r) => r.notes || '' },
                   { header: 'Amount', value: (r) => r.amount, type: 'money' },

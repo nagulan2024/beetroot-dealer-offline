@@ -1,14 +1,16 @@
 import os from 'node:os'
 import express from 'express'
-import { getSetting, logActivity, nextBillNo, setSetting, toExpense, toParty, toStock, toTrade, toUser, tx } from './db.js'
+import { getSetting, logActivity, nextBillNo, setSetting, toBankAccount, toCapital, toExpense, toParty, toPayment, toStock, toTrade, toUser, tx } from './db.js'
 import { authenticate, createSession, hashPassword, needsNewHash, ownerOnly, verifyPassword } from './auth.js'
 import { createLimiter, isMainComputer, knownHost, safeHeaders } from './security.js'
+import { APP, backupStatus, buildBackup, checkFolder, runBackup, SCHEDULES, TABLES } from './backup.js'
 import { loadSampleData } from './sample.js'
 
-const APP = 'beetroot-dealer-offline'
 const KINDS = ['purchases', 'sales']
-const MODES = ['cash', 'bank', 'upi']
+const MODES = ['cash', 'bank', 'upi', 'cheque']
 const CATEGORIES = ['lorry', 'labour', 'packing', 'market', 'other']
+const CAPITAL = { opening: 'opening capital', add: 'capital added', credit: 'credit', deposit: 'deposit', withdraw: 'capital taken out' }
+const MAX_PHOTO = 1_500_000 // letters in the photo's data URL, about 1 MB
 const GRADES = ['mixed', 'big', 'medium', 'small']
 const round2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100
 const str = (v, max = 500) => String(v ?? '').trim().slice(0, max)
@@ -42,7 +44,7 @@ export function createApp(db, { dbFile = '' } = {}) {
     next()
   })
   const smallJson = express.json({ limit: '200kb' })
-  app.use((req, res, next) => (req.path === '/api/restore' ? next() : smallJson(req, res, next)))
+  app.use((req, res, next) => (req.path === '/api/restore' || req.path.endsWith('/photo') ? next() : smallJson(req, res, next)))
 
   const perLogin = createLimiter({ max: 5 })
   const perDevice = createLimiter({ max: 20 })
@@ -130,16 +132,19 @@ export function createApp(db, { dbFile = '' } = {}) {
   })
 
   /* ---------- all business data in one call ---------- */
-  app.get('/api/data', (_req, res) => res.json(allData()))
+  app.get('/api/data', (req, res) => res.json(allData(req.user.role === 'owner')))
 
-  function allData() {
+  const TRADES = 'SELECT t.*, p.name party_name, EXISTS (SELECT 1 FROM trade_photos f WHERE f.trade_id = t.id) has_photo FROM trades t JOIN parties p ON p.id = t.party_id'
+
+  /** Staff do not get the owner's own money, opening balances or full bank details. */
+  function allData(isOwner) {
     const payments = new Map()
     for (const p of q('SELECT * FROM trade_payments ORDER BY id').all()) {
       if (!payments.has(p.trade_id)) payments.set(p.trade_id, [])
-      payments.get(p.trade_id).push({ date: p.date, amount: p.amount, mode: p.mode, note: p.note || undefined })
+      payments.get(p.trade_id).push(toPayment(p))
     }
     const trades = (kind) =>
-      q('SELECT t.*, p.name party_name FROM trades t JOIN parties p ON p.id = t.party_id WHERE t.kind = ? ORDER BY t.date DESC, t.created_at DESC, t.id DESC')
+      q(`${TRADES} WHERE t.kind = ? ORDER BY t.date DESC, t.created_at DESC, t.id DESC`)
         .all(kind)
         .map((t) => toTrade(t, payments.get(t.id) || []))
     return {
@@ -148,6 +153,10 @@ export function createApp(db, { dbFile = '' } = {}) {
       sales: trades('sales'),
       expenses: q('SELECT * FROM expenses ORDER BY date DESC, created_at DESC, id DESC').all().map(toExpense),
       stock: q('SELECT * FROM stock_entries ORDER BY date DESC, created_at DESC, id DESC').all().map(toStock),
+      bankAccounts: q('SELECT * FROM bank_accounts ORDER BY id').all().map((a) => toBankAccount(a, isOwner)),
+      capital: isOwner ? q('SELECT * FROM capital ORDER BY date DESC, created_at DESC, id DESC').all().map(toCapital) : [],
+      openingCash: isOwner ? getSetting(db, 'openingCash', 0) : 0,
+      defaultCharges: getSetting(db, 'defaultCharges', { sales: [], purchases: [] }),
     }
   }
 
@@ -161,6 +170,23 @@ export function createApp(db, { dbFile = '' } = {}) {
     log(req, 'Changed business details')
     res.json(v)
   })
+  app.put('/api/settings/opening-cash', ownerOnly, (req, res) => {
+    const amount = round2(num(req.body?.amount))
+    if (Number.isNaN(amount)) bad('Enter the amount')
+    setSetting(db, 'openingCash', amount)
+    log(req, `Set opening cash to ${rs(amount)}`)
+    res.json({ amount })
+  })
+  // Charge lines that every new bill starts with.
+  app.put('/api/settings/charges', ownerOnly, (req, res) => {
+    const list = (v) => {
+      if (!Array.isArray(v) || v.length > 10) bad('At most 10 usual charges')
+      return v.map((c) => ({ label: str(c?.label, 40), amount: Math.max(0, round2(num(c?.amount || 0)) || 0), sign: c?.sign === -1 ? -1 : 1 })).filter((c) => c.label)
+    }
+    setSetting(db, 'defaultCharges', { sales: list(req.body?.sales), purchases: list(req.body?.purchases) })
+    log(req, 'Changed the usual bill charges')
+    res.json({ ok: true })
+  })
   app.put('/api/settings/phones', ownerOnly, (req, res) => {
     const on = req.body?.on === true
     setSetting(db, 'phones', on)
@@ -168,6 +194,78 @@ export function createApp(db, { dbFile = '' } = {}) {
     res.json({ on })
   })
   app.get('/api/activity', ownerOnly, (_req, res) => res.json(q('SELECT id, at, username, text FROM activity ORDER BY id DESC LIMIT 200').all()))
+
+  /* ---------- bank accounts and how money was paid ---------- */
+  /** Payment mode and, for bank, UPI and cheque, which of the dealer's accounts. */
+  const payInput = (b) => {
+    const mode = MODES.includes(b.mode) ? b.mode : 'cash'
+    if (mode === 'cash' || !b.bankAccountId) return { mode, bank_account_id: null }
+    const id = Number(b.bankAccountId)
+    if (!q('SELECT id FROM bank_accounts WHERE id = ?').get(id)) bad('That bank account was deleted. Select another one.')
+    return { mode, bank_account_id: id }
+  }
+  const accountInput = (b) => {
+    const a = { bank_name: str(b.bankName, 80), holder: str(b.holder, 120), account_no: str(b.accountNo, 30).replace(/\s/g, ''), ifsc: str(b.ifsc, 11).toUpperCase(), branch: str(b.branch, 80), upi_id: str(b.upiId, 80), opening_balance: round2(num(b.openingBalance || 0)), active: b.active === false ? 0 : 1 }
+    if (!a.bank_name) bad('Bank name is required')
+    if (Number.isNaN(a.opening_balance)) bad('Opening balance must be a number')
+    return a
+  }
+  app.post('/api/bank-accounts', ownerOnly, (req, res) => {
+    const a = accountInput(req.body || {})
+    const r = q('INSERT INTO bank_accounts (bank_name, holder, account_no, ifsc, branch, upi_id, opening_balance, active, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(...Object.values(a), Date.now())
+    log(req, `Added bank account ${a.bank_name} ${a.account_no.slice(-4)}`)
+    res.json({ id: Number(r.lastInsertRowid) })
+  })
+  app.put('/api/bank-accounts/:id', ownerOnly, (req, res) => {
+    const id = Number(req.params.id)
+    if (!q('SELECT id FROM bank_accounts WHERE id = ?').get(id)) throw new HttpError(404, 'Not found')
+    const a = accountInput(req.body || {})
+    q('UPDATE bank_accounts SET bank_name = ?, holder = ?, account_no = ?, ifsc = ?, branch = ?, upi_id = ?, opening_balance = ?, active = ? WHERE id = ?').run(...Object.values(a), id)
+    log(req, `Changed bank account ${a.bank_name} ${a.account_no.slice(-4)}`)
+    res.json({ id })
+  })
+  app.delete('/api/bank-accounts/:id', ownerOnly, (req, res) => {
+    const id = Number(req.params.id)
+    const used = ['trades', 'trade_payments', 'expenses', 'capital'].some((t) => q(`SELECT 1 FROM ${t} WHERE bank_account_id = ? LIMIT 1`).get(id))
+    if (used) bad('This account has entries, so it cannot be deleted. Untick "In use" to hide it.')
+    const a = q('SELECT * FROM bank_accounts WHERE id = ?').get(id)
+    q('DELETE FROM bank_accounts WHERE id = ?').run(id)
+    if (a) log(req, `Deleted bank account ${a.bank_name} ${a.account_no.slice(-4)}`)
+    res.json({ ok: true })
+  })
+
+  /* ---------- Cash & Capital: the owner's own money ---------- */
+  const capitalInput = (b) => {
+    if (!isDate(b.date)) bad('Date is required')
+    if (!Object.hasOwn(CAPITAL, b.type)) bad('Select the type')
+    const amount = round2(num(b.amount))
+    if (!(amount > 0)) bad('Amount must be more than 0')
+    const person = str(b.person, 120)
+    if (!person && ['credit', 'deposit'].includes(b.type)) bad('Enter the name')
+    return { date: b.date, type: b.type, person, amount, ...payInput(b), notes: str(b.notes, 1000) }
+  }
+  app.post('/api/capital', ownerOnly, (req, res) => {
+    const c = capitalInput(req.body || {})
+    const r = q('INSERT INTO capital (date, type, person, amount, mode, bank_account_id, notes, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(...Object.values(c), Date.now(), req.user.username)
+    log(req, `Added ${CAPITAL[c.type]} ${rs(c.amount)}`)
+    res.json({ id: Number(r.lastInsertRowid) })
+  })
+  app.put('/api/capital/:id', ownerOnly, (req, res) => {
+    const cur = q('SELECT * FROM capital WHERE id = ?').get(Number(req.params.id))
+    if (!cur) throw new HttpError(404, 'Not found')
+    const c = capitalInput(req.body || {})
+    q('UPDATE capital SET date = ?, type = ?, person = ?, amount = ?, mode = ?, bank_account_id = ?, notes = ? WHERE id = ?').run(...Object.values(c), cur.id)
+    log(req, `Changed ${CAPITAL[cur.type]}: ${rs(cur.amount)} to ${rs(c.amount)}`)
+    res.json({ id: cur.id })
+  })
+  app.delete('/api/capital/:id', ownerOnly, (req, res) => {
+    const c = q('SELECT * FROM capital WHERE id = ?').get(Number(req.params.id))
+    if (c) {
+      q('DELETE FROM capital WHERE id = ?').run(c.id)
+      log(req, `Deleted ${CAPITAL[c.type]} ${rs(c.amount)}`)
+    }
+    res.json({ ok: true })
+  })
 
   /* ---------- suppliers / customers ---------- */
   const partyInput = (b) => {
@@ -217,7 +315,7 @@ export function createApp(db, { dbFile = '' } = {}) {
     const amount = round2(num(b.amount))
     if (!isDate(b.date)) bad('Date is required')
     if (!(amount > 0)) bad('Enter an amount more than 0')
-    const mode = MODES.includes(b.mode) ? b.mode : 'cash'
+    const pay = payInput(b)
     tx(db, () => {
       const bills = q('SELECT * FROM trades WHERE party_id = ? AND balance > 0 ORDER BY date, id').all(party.id)
       const pending = round2(bills.reduce((a, t) => a + t.balance, 0))
@@ -228,7 +326,7 @@ export function createApp(db, { dbFile = '' } = {}) {
         const part = Math.min(left, t.balance)
         const paid = round2(t.paid + part)
         q('UPDATE trades SET paid = ?, balance = ?, updated_at = ? WHERE id = ?').run(paid, round2(t.total - paid), Date.now(), t.id)
-        addPayment(t.id, { date: b.date, amount: part, mode, note: str(b.note, 300) })
+        addPayment(t.id, { date: b.date, amount: part, ...pay, note: str(b.note, 300) })
         left = round2(left - part)
       }
       log(req, party.type === 'customer' ? `Received ${rs(amount)} from ${party.name}` : `Paid ${rs(amount)} to ${party.name}`)
@@ -246,7 +344,8 @@ export function createApp(db, { dbFile = '' } = {}) {
     const partyName = str(b.partyName, 120)
     if (!partyName) bad(kind === 'sales' ? 'Customer name is required' : 'Supplier name is required')
     const bags = num(b.bags || 0)
-    const gross = round3(num(b.grossKg))
+    const w = weighbridge(b)
+    const gross = w.loaded_kg === null ? round3(num(b.grossKg)) : round3(w.loaded_kg - w.empty_kg)
     const less = round3(num(b.lessKg || 0))
     const rate = num(b.rate)
     const paid = round2(num(b.paid || 0))
@@ -258,7 +357,9 @@ export function createApp(db, { dbFile = '' } = {}) {
     if (!['kg', 'bag', 'ton'].includes(b.ratePer)) bad('Rate must be per kg, bag or ton')
     if (b.ratePer === 'bag' && !bags) bad('Enter the number of bags to use a rate per bag')
     const net = round3(gross - less)
-    const total = round2(rate * (b.ratePer === 'bag' ? bags : b.ratePer === 'ton' ? net / 1000 : net))
+    const charges = chargesInput(b.charges)
+    const total = round2(charges.reduce((a, c) => a + c.sign * c.amount, 0) + rate * (b.ratePer === 'bag' ? bags : b.ratePer === 'ton' ? net / 1000 : net))
+    if (!(total > 0)) bad('The bill total must be more than 0. Check the charges.')
     if (Number.isNaN(paid) || paid < 0) bad('Amount paid cannot be negative')
     if (paid > total + 0.004) bad('Amount paid cannot be more than the total')
     return {
@@ -275,9 +376,34 @@ export function createApp(db, { dbFile = '' } = {}) {
       total,
       paid,
       balance: round2(total - paid),
-      mode: MODES.includes(b.mode) ? b.mode : 'cash',
+      ...payInput(b),
       notes: str(b.notes, 1000),
+      ...w,
+      slip_no: str(b.slipNo, 40),
+      charges: JSON.stringify(charges),
     }
+  }
+  /** Weight from a weighbridge: loaded lorry - empty lorry, both in kg. Both empty means it was not used. */
+  const weighbridge = (b) => {
+    const none = (v) => v === undefined || v === null || v === ''
+    if (none(b.loadedKg) && none(b.emptyKg)) return { loaded_kg: null, empty_kg: null }
+    const loaded = round3(num(b.loadedKg))
+    const empty = none(b.emptyKg) ? NaN : round3(num(b.emptyKg))
+    if (!(loaded > 0)) bad('Enter the loaded lorry weight')
+    if (!(empty >= 0)) bad('Enter the empty lorry weight')
+    if (loaded <= empty) bad('The loaded lorry must weigh more than the empty lorry')
+    return { loaded_kg: loaded, empty_kg: empty }
+  }
+  /** Extra lines on a bill: each adds to it (sign 1) or is taken off (sign -1). Lines without an amount are dropped. */
+  const chargesInput = (v = []) => {
+    if (!Array.isArray(v) || v.length > 20) bad('A bill can have at most 20 charges')
+    return v
+      .map((c) => ({ label: str(c?.label, 40), amount: round2(num(c?.amount || 0)), sign: c?.sign === -1 ? -1 : 1 }))
+      .filter((c) => {
+        if (!(c.amount >= 0)) bad('A charge cannot be less than 0')
+        if (c.amount && !c.label) bad('Enter a name for each charge')
+        return c.amount > 0
+      })
   }
   const partyFor = (kind, name) => {
     const type = kind === 'sales' ? 'customer' : 'supplier'
@@ -285,10 +411,10 @@ export function createApp(db, { dbFile = '' } = {}) {
     if (found) return found.id
     return Number(q('INSERT INTO parties (type, name, created_at) VALUES (?, ?, ?)').run(type, name, Date.now()).lastInsertRowid)
   }
-  const addPayment = (tradeId, p) => q('INSERT INTO trade_payments (trade_id, date, amount, mode, note) VALUES (?, ?, ?, ?, ?)').run(tradeId, p.date, p.amount, p.mode, p.note || '')
+  const addPayment = (tradeId, p) => q('INSERT INTO trade_payments (trade_id, date, amount, mode, bank_account_id, note) VALUES (?, ?, ?, ?, ?, ?)').run(tradeId, p.date, p.amount, p.mode, p.bank_account_id ?? null, p.note || '')
   const oneTrade = (id) => {
-    const t = q('SELECT t.*, p.name party_name FROM trades t JOIN parties p ON p.id = t.party_id WHERE t.id = ?').get(id)
-    const pays = q('SELECT date, amount, mode, note FROM trade_payments WHERE trade_id = ? ORDER BY id').all(id).map((p) => ({ ...p, note: p.note || undefined }))
+    const t = q(`${TRADES} WHERE t.id = ?`).get(id)
+    const pays = q('SELECT * FROM trade_payments WHERE trade_id = ? ORDER BY id').all(id).map(toPayment)
     return toTrade(t, pays)
   }
 
@@ -299,11 +425,11 @@ export function createApp(db, { dbFile = '' } = {}) {
       const partyId = partyFor(kind, t.partyName)
       const billNo = nextBillNo(db, kind)
       const r = q(
-        `INSERT INTO trades (kind, bill_no, date, party_id, vehicle_no, grade, bags, gross_kg, less_kg, net_kg, rate, rate_per, total, paid, balance, mode, notes, created_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(kind, billNo, t.date, partyId, t.vehicle_no, t.grade, t.bags, t.gross_kg, t.less_kg, t.net_kg, t.rate, t.rate_per, t.total, t.paid, t.balance, t.mode, t.notes, Date.now(), req.user.username)
+        `INSERT INTO trades (kind, bill_no, date, party_id, vehicle_no, grade, bags, gross_kg, less_kg, net_kg, rate, rate_per, total, paid, balance, mode, bank_account_id, notes, loaded_kg, empty_kg, slip_no, charges, created_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(kind, billNo, t.date, partyId, t.vehicle_no, t.grade, t.bags, t.gross_kg, t.less_kg, t.net_kg, t.rate, t.rate_per, t.total, t.paid, t.balance, t.mode, t.bank_account_id, t.notes, t.loaded_kg, t.empty_kg, t.slip_no, t.charges, Date.now(), req.user.username)
       const id = Number(r.lastInsertRowid)
-      if (t.paid > 0) addPayment(id, { date: t.date, amount: t.paid, mode: t.mode })
+      if (t.paid > 0) addPayment(id, { date: t.date, amount: t.paid, mode: t.mode, bank_account_id: t.bank_account_id })
       log(req, `Added bill ${billNo}, ${t.partyName}, ${rs(t.total)}`)
       return id
     })
@@ -318,17 +444,17 @@ export function createApp(db, { dbFile = '' } = {}) {
     tx(db, () => {
       const partyId = partyFor(kind, t.partyName)
       q(
-        `UPDATE trades SET date = ?, party_id = ?, vehicle_no = ?, grade = ?, bags = ?, gross_kg = ?, less_kg = ?, net_kg = ?, rate = ?, rate_per = ?, total = ?, paid = ?, balance = ?, mode = ?, notes = ?, updated_at = ? WHERE id = ?`,
-      ).run(t.date, partyId, t.vehicle_no, t.grade, t.bags, t.gross_kg, t.less_kg, t.net_kg, t.rate, t.rate_per, t.total, t.paid, t.balance, t.mode, t.notes, Date.now(), cur.id)
+        `UPDATE trades SET date = ?, party_id = ?, vehicle_no = ?, grade = ?, bags = ?, gross_kg = ?, less_kg = ?, net_kg = ?, rate = ?, rate_per = ?, total = ?, paid = ?, balance = ?, mode = ?, bank_account_id = ?, notes = ?, loaded_kg = ?, empty_kg = ?, slip_no = ?, charges = ?, updated_at = ? WHERE id = ?`,
+      ).run(t.date, partyId, t.vehicle_no, t.grade, t.bags, t.gross_kg, t.less_kg, t.net_kg, t.rate, t.rate_per, t.total, t.paid, t.balance, t.mode, t.bank_account_id, t.notes, t.loaded_kg, t.empty_kg, t.slip_no, t.charges, Date.now(), cur.id)
       // Keep the payment history adding up to the paid amount.
       const pays = q('SELECT * FROM trade_payments WHERE trade_id = ?').all(cur.id)
       if (pays.length === 1 && pays[0].date === cur.date && !pays[0].note) {
         // Only the payment made with the bill itself: correct it together with the bill.
         q('DELETE FROM trade_payments WHERE id = ?').run(pays[0].id)
-        if (t.paid > 0) addPayment(cur.id, { date: t.date, amount: t.paid, mode: t.mode })
+        if (t.paid > 0) addPayment(cur.id, { date: t.date, amount: t.paid, mode: t.mode, bank_account_id: t.bank_account_id })
       } else {
         const diff = round2(t.paid - pays.reduce((a, p) => a + p.amount, 0))
-        if (Math.abs(diff) > 0.004) addPayment(cur.id, { date: pays.length ? today() : t.date, amount: diff, mode: t.mode, note: pays.length ? 'Adjusted on edit' : '' })
+        if (Math.abs(diff) > 0.004) addPayment(cur.id, { date: pays.length ? today() : t.date, amount: diff, mode: t.mode, bank_account_id: t.bank_account_id, note: pays.length ? 'Adjusted on edit' : '' })
       }
       const what = [t.total !== cur.total && `total ${rs(cur.total)} to ${rs(t.total)}`, t.paid !== cur.paid && `paid ${rs(cur.paid)} to ${rs(t.paid)}`, t.date !== cur.date && `date ${cur.date} to ${t.date}`].filter(Boolean)
       log(req, `Changed bill ${cur.bill_no}, ${t.partyName}${what.length ? `: ${what.join(', ')}` : ''}`)
@@ -345,13 +471,38 @@ export function createApp(db, { dbFile = '' } = {}) {
     if (!isDate(b.date)) bad('Date is required')
     if (!(amount > 0)) bad('Enter an amount more than 0')
     if (amount > cur.balance + 0.004) bad('Amount cannot be more than the balance')
+    const pay = payInput(b)
     tx(db, () => {
       const paid = round2(cur.paid + amount)
       q('UPDATE trades SET paid = ?, balance = ?, updated_at = ? WHERE id = ?').run(paid, round2(cur.total - paid), Date.now(), cur.id)
-      addPayment(cur.id, { date: b.date, amount, mode: MODES.includes(b.mode) ? b.mode : 'cash', note: str(b.note, 300) })
+      addPayment(cur.id, { date: b.date, amount, ...pay, note: str(b.note, 300) })
       log(req, `${kind === 'sales' ? 'Received' : 'Paid'} ${rs(amount)} on bill ${cur.bill_no}`)
     })
     res.json(oneTrade(cur.id))
+  })
+
+  /* The weighbridge slip photo is sent and read on its own, so that lists stay fast. */
+  const billFor = (req) => {
+    const t = q('SELECT id, bill_no FROM trades WHERE id = ? AND kind = ?').get(Number(req.params.id), kindParam(req))
+    if (!t) throw new HttpError(404, 'Not found')
+    return t
+  }
+  app.get('/api/trades/:kind/:id/photo', (req, res) => {
+    const row = q('SELECT data FROM trade_photos WHERE trade_id = ?').get(billFor(req).id)
+    if (!row) throw new HttpError(404, 'No slip photo')
+    res.json({ photo: row.data })
+  })
+  app.put('/api/trades/:kind/:id/photo', express.json({ limit: '2mb' }), (req, res) => {
+    const t = billFor(req)
+    const photo = req.body?.photo
+    if (photo && (typeof photo !== 'string' || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(photo))) bad('The slip photo must be a picture')
+    if (photo?.length > MAX_PHOTO) bad('The slip photo is too big')
+    tx(db, () => {
+      q('DELETE FROM trade_photos WHERE trade_id = ?').run(t.id)
+      if (photo) q('INSERT INTO trade_photos (trade_id, data) VALUES (?, ?)').run(t.id, photo)
+      log(req, `${photo ? 'Saved' : 'Removed'} the slip photo of bill ${t.bill_no}`)
+    })
+    res.json({ ok: true })
   })
 
   app.delete('/api/trades/:kind/:id', ownerOnly, (req, res) => {
@@ -372,11 +523,11 @@ export function createApp(db, { dbFile = '' } = {}) {
     if (!paidTo) bad('Enter who was paid')
     const amount = round2(num(b.amount))
     if (!(amount > 0)) bad('Amount must be more than 0')
-    return { date: b.date, category: b.category, paid_to: paidTo, amount, mode: MODES.includes(b.mode) ? b.mode : 'cash', vehicle_no: str(b.vehicleNo, 30).toUpperCase(), notes: str(b.notes, 1000) }
+    return { date: b.date, category: b.category, paid_to: paidTo, amount, ...payInput(b), vehicle_no: str(b.vehicleNo, 30).toUpperCase(), notes: str(b.notes, 1000) }
   }
   app.post('/api/expenses', (req, res) => {
     const e = expenseInput(req.body || {})
-    const r = q('INSERT INTO expenses (date, category, paid_to, amount, mode, vehicle_no, notes, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(e.date, e.category, e.paid_to, e.amount, e.mode, e.vehicle_no, e.notes, Date.now(), req.user.username)
+    const r = q('INSERT INTO expenses (date, category, paid_to, amount, mode, bank_account_id, vehicle_no, notes, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(e.date, e.category, e.paid_to, e.amount, e.mode, e.bank_account_id, e.vehicle_no, e.notes, Date.now(), req.user.username)
     log(req, `Added expense ${rs(e.amount)}, ${e.paid_to}`)
     res.json(toExpense(q('SELECT * FROM expenses WHERE id = ?').get(r.lastInsertRowid)))
   })
@@ -385,7 +536,7 @@ export function createApp(db, { dbFile = '' } = {}) {
     const cur = q('SELECT * FROM expenses WHERE id = ?').get(id)
     if (!cur) throw new HttpError(404, 'Not found')
     const e = expenseInput(req.body || {})
-    q('UPDATE expenses SET date = ?, category = ?, paid_to = ?, amount = ?, mode = ?, vehicle_no = ?, notes = ? WHERE id = ?').run(e.date, e.category, e.paid_to, e.amount, e.mode, e.vehicle_no, e.notes, id)
+    q('UPDATE expenses SET date = ?, category = ?, paid_to = ?, amount = ?, mode = ?, bank_account_id = ?, vehicle_no = ?, notes = ? WHERE id = ?').run(e.date, e.category, e.paid_to, e.amount, e.mode, e.bank_account_id, e.vehicle_no, e.notes, id)
     log(req, `Changed expense of ${cur.paid_to}: ${rs(cur.amount)} to ${rs(e.amount)}`)
     res.json(toExpense(q('SELECT * FROM expenses WHERE id = ?').get(id)))
   })
@@ -492,7 +643,6 @@ export function createApp(db, { dbFile = '' } = {}) {
   })
 
   /* ---------- backup, restore, sample data (owner) ---------- */
-  const TABLES = ['users', 'settings', 'parties', 'trades', 'trade_payments', 'expenses', 'stock_entries', 'activity']
   app.get('/api/meta', ownerOnly, (_req, res) => {
     const n = (sql) => q(sql).get().n
     res.json({
@@ -510,13 +660,36 @@ export function createApp(db, { dbFile = '' } = {}) {
   app.get('/api/backup', ownerOnly, (req, res) => {
     log(req, 'Downloaded a backup')
     setSetting(db, 'lastBackup', Date.now())
-    const out = { app: APP, version: 1, format: 'sqlite', exportedAt: new Date().toISOString() }
-    for (const t of TABLES) out[t] = q(`SELECT * FROM ${t}`).all()
     res.setHeader('Content-Disposition', `attachment; filename="beetroot-dealer-backup-${today()}.json"`)
-    res.json(out)
+    res.json(buildBackup(db))
   })
 
-  app.post('/api/restore', ownerOnly, express.json({ limit: '50mb' }), async (req, res) => {
+  app.get('/api/auto-backup', ownerOnly, (_req, res) => res.json(backupStatus(db, dbFile)))
+  // This writes files on the main computer, so it can be set up only there.
+  const mainOnly = (req, _res, next) => next(isMainComputer(req) ? undefined : new HttpError(403, 'Do this on the main computer'))
+  app.put('/api/auto-backup', ownerOnly, mainOnly, (req, res) => {
+    const { every, keep } = req.body || {}
+    const folder = str(req.body?.folder, 300)
+    if (!Object.hasOwn(SCHEDULES, every)) bad('Select how often')
+    if (!Number.isInteger(keep) || keep < 1 || keep > 100) bad('Keep between 1 and 100 backups')
+    if (every !== 'off') tryFolder(() => checkFolder(folder))
+    setSetting(db, 'autoBackup', { every, folder, keep })
+    log(req, `Set automatic backup to ${every}`)
+    res.json(backupStatus(db, dbFile))
+  })
+  app.post('/api/auto-backup/run', ownerOnly, mainOnly, (req, res) => {
+    tryFolder(() => runBackup(db, dbFile, req.user.username))
+    res.json(backupStatus(db, dbFile))
+  })
+  const tryFolder = (fn) => {
+    try {
+      fn()
+    } catch (e) {
+      bad(e.message)
+    }
+  }
+
+  app.post('/api/restore', ownerOnly, express.json({ limit: '300mb' }), async (req, res) => {
     const data = req.body?.backup || {}
     if (data.app !== APP || data.format !== 'sqlite' || !Array.isArray(data.users) || !data.users.length) bad('This file is not a Beetroot Dealer backup')
     if (!data.users.some((u) => u?.role === 'owner' && u.active)) bad('This backup has no owner login')
@@ -544,15 +717,17 @@ export function createApp(db, { dbFile = '' } = {}) {
       q('DELETE FROM trades').run()
       q('DELETE FROM expenses').run()
       q('DELETE FROM stock_entries').run()
+      q('DELETE FROM capital').run()
+      q('DELETE FROM bank_accounts').run()
       q('DELETE FROM parties').run()
-      q("DELETE FROM settings WHERE key LIKE 'counter:%'").run()
+      q("DELETE FROM settings WHERE key LIKE 'counter:%' OR key = 'openingCash'").run()
       log(req, 'Deleted all entries')
     })
     res.json({ ok: true })
   })
 
   app.post('/api/sample', ownerOnly, (req, res) => {
-    if (['parties', 'expenses', 'stock_entries'].some((t) => q(`SELECT COUNT(*) n FROM ${t}`).get().n)) bad('Sample data can only be loaded when there are no entries')
+    if (['parties', 'expenses', 'stock_entries', 'capital', 'bank_accounts'].some((t) => q(`SELECT COUNT(*) n FROM ${t}`).get().n)) bad('Sample data can only be loaded when there are no entries')
     tx(db, () => loadSampleData(db, req.user.username))
     res.json({ ok: true })
   })

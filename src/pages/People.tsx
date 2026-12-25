@@ -5,7 +5,7 @@ import type { Trade } from '../lib/db'
 import { api } from '../lib/api'
 import { mutate } from '../lib/store'
 import { matches, outstanding, statement, sum, useAllData, type PartyOutstanding } from '../lib/data'
-import { amount, fmtDate, kg, MODE_LABELS, money, today } from '../lib/format'
+import { amount, fmtDate, kg, money, paidBy, today } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import { useEntry } from '../components/Entry'
 import { Choice, Empty, Figures, Loading, PageHead, Panel, useUi } from '../components/ui'
@@ -171,11 +171,11 @@ function Account({ row, back }: { row: PartyOutstanding; back: string }) {
               title: `Account of ${party.name}`,
               subtitle: `As on ${fmtDate(today())}`,
               filename: `account-${party.name.replace(/[\\/:*?"<>|]/g, ' ')}`,
-              rows: [{ date: '', text: 'Old balance', bill: 0, paid: 0, balance: row.opening, mode: undefined }, ...lines],
+              rows: [{ date: '', text: 'Old balance', bill: 0, paid: 0, balance: row.opening, by: undefined }, ...lines],
               columns: [
                 { header: 'Date', value: (r) => r.date, type: 'date' },
                 { header: 'Details', value: (r) => r.text },
-                { header: 'Mode', value: (r) => (r.mode ? MODE_LABELS[r.mode] : '') },
+                { header: 'Mode', value: (r) => (r.by ? paidBy(r.by, data.bankAccounts) : '') },
                 { header: 'Bill', value: (r) => r.bill, type: 'money' },
                 { header: paidWord, value: (r) => r.paid, type: 'money' },
                 { header: 'Balance', value: (r) => r.balance, type: 'money' },

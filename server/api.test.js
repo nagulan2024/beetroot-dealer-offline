@@ -1,6 +1,10 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
-import { openDb } from './db.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { backupIfDue } from './backup.js'
+import { openDb, toTrade } from './db.js'
 import { createApp } from './app.js'
 import { createLimiter } from './security.js'
 import http from 'node:http'
@@ -223,4 +227,93 @@ test('security: phones are refused until the owner turns them on, and can never 
   await call('/settings/phones', { token: t, method: 'PUT', body: { on: true } })
   assert.equal((await phone('/status')).status, 200)
   assert.equal((await phone('/setup', { business: 'X' })).status, 403)
+})
+
+test('bank accounts: payments name one, staff see only the last 4 digits, used accounts stay', async () => {
+  owner = (await signIn('ravi', 'secret123')).data.token
+  const acc = (await call('/bank-accounts', { token: owner, body: { bankName: 'Indian Bank', accountNo: '1234 5678 9012', ifsc: 'idib000x001', openingBalance: 500 } })).data.id
+  const spare = (await call('/bank-accounts', { token: owner, body: { bankName: 'Spare' } })).data.id
+  const bill = (await call('/trades/sales', { token: owner, body: { ...sale, mode: 'cheque', bankAccountId: acc } })).data
+  assert.equal(bill.payments[0].mode, 'cheque')
+  assert.equal(bill.payments[0].bankAccountId, acc)
+  assert.equal((await call('/trades/sales', { token: owner, body: { ...sale, mode: 'bank', bankAccountId: 999 } })).status, 400)
+  assert.equal((await call('/trades/sales', { token: owner, body: { ...sale, mode: 'cash', bankAccountId: acc } })).data.bankAccountId, undefined)
+  assert.equal((await call(`/bank-accounts/${acc}`, { token: owner, method: 'DELETE' })).status, 400)
+  assert.equal((await call(`/bank-accounts/${spare}`, { token: owner, method: 'DELETE' })).status, 200)
+
+  await call('/users', { token: owner, body: { fullName: 'Bank Staff', username: 'counter', password: 'green-leaf-7' } })
+  const staff = (await call('/login', { body: { username: 'counter', password: 'green-leaf-7' } })).data.token
+  await call('/capital', { token: owner, body: { date: '2026-12-01', type: 'opening', amount: 1000, mode: 'cash' } })
+  const text = JSON.stringify((await call('/data', { token: staff })).data)
+  assert.ok(text.includes('"last4":"9012"') && !text.includes('123456789012') && !text.includes('IDIB'))
+  const mine = (await call('/data', { token: staff })).data
+  assert.deepEqual(mine.capital, [])
+  for (const [path, method] of [['/capital', 'POST'], ['/bank-accounts', 'POST'], ['/settings/charges', 'PUT'], ['/settings/opening-cash', 'PUT'], ['/auto-backup', 'GET'], ['/auto-backup/run', 'POST']]) {
+    assert.equal((await call(path, { token: staff, method, body: method === 'GET' ? undefined : {} })).status, 403, path)
+  }
+})
+
+test('bill charges add to or reduce the total', async () => {
+  const charges = [{ label: 'Loading', amount: 300, sign: 1 }, { label: 'Commission', amount: 100, sign: -1 }, { label: 'Empty line', amount: 0, sign: 1 }]
+  const r = await call('/trades/sales', { token: owner, body: { ...sale, charges } })
+  assert.equal(r.data.total, 15200)
+  assert.equal(r.data.charges.length, 2)
+  assert.equal((await call('/trades/sales', { token: owner, body: { ...sale, paid: 0, charges: [{ label: 'x', amount: 99999, sign: -1 }] } })).status, 400)
+  assert.equal((await call('/trades/sales', { token: owner, body: { ...sale, charges: [{ label: '', amount: 5, sign: 1 }] } })).status, 400)
+})
+
+test('weighbridge: loaded lorry minus empty lorry is the weight, with a slip photo', async () => {
+  const body = { ...sale, loadedKg: 4200, emptyKg: 2200, lessKg: 100, slipNo: 'W-7' }
+  const r = (await call('/trades/purchases', { token: owner, body })).data
+  assert.equal(r.grossKg, 2000)
+  assert.equal(r.netKg, 1900)
+  assert.equal(r.total, 57000)
+  assert.equal((await call('/trades/purchases', { token: owner, body: { ...body, emptyKg: 4200 } })).status, 400)
+  assert.equal((await call('/trades/purchases', { token: owner, body: { ...body, emptyKg: '' } })).status, 400)
+  const path = `/trades/purchases/${r.id}/photo`
+  assert.equal((await call(path, { token: owner, method: 'PUT', body: { photo: 'data:text/html;base64,AAAA' } })).status, 400)
+  assert.equal((await call(path, { token: owner, method: 'PUT', body: { photo: `data:image/jpeg;base64,${'A'.repeat(300_000)}` } })).status, 200)
+  assert.ok((await call(path, { token: owner })).data.photo.startsWith('data:image/jpeg'))
+  assert.equal((await call(path)).status, 401)
+  assert.equal((await call('/data', { token: owner })).data.purchases.find((t) => t.id === r.id).hasPhoto, true)
+  await call(path, { token: owner, method: 'PUT', body: { photo: null } })
+  assert.equal((await call(path, { token: owner })).status, 404)
+})
+
+test('automatic backup saves on schedule, keeps the newest, and can be loaded back', async () => {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'beetroot-'))
+  assert.equal((await call('/auto-backup', { token: owner, method: 'PUT', body: { every: 'daily', folder: 'not-full', keep: 2 } })).status, 400)
+  const on = await call('/auto-backup', { token: owner, method: 'PUT', body: { every: 'daily', folder, keep: 2 } })
+  assert.equal(on.status, 200)
+  fs.writeFileSync(path.join(folder, 'my-own-file.json'), '{}')
+  for (const old of ['2020-01-01_000000', '2020-01-02_000000']) fs.writeFileSync(path.join(folder, `beetroot-auto-backup-${old}.json`), '{}')
+  assert.equal(backupIfDue(db, ''), true)
+  assert.equal(backupIfDue(db, ''), false)
+  assert.equal(backupIfDue(db, '', Date.now() + 25 * 60 * 60 * 1000), true)
+  const files = fs.readdirSync(folder)
+  assert.ok(files.includes('my-own-file.json'))
+  const auto = files.filter((f) => f.startsWith('beetroot-auto')).sort()
+  assert.ok(auto.length <= 2 && !auto.includes('beetroot-auto-backup-2020-01-01_000000.json'))
+  const backup = JSON.parse(fs.readFileSync(path.join(folder, auto.at(-1)), 'utf8'))
+  const before = (await call('/data', { token: owner })).data
+  assert.equal((await call('/restore', { token: owner, body: { password: 'secret123', backup } })).status, 200)
+  owner = (await call('/login', { body: { username: 'ravi', password: 'secret123' } })).data.token
+  assert.deepEqual((await call('/data', { token: owner })).data, before)
+  fs.rmSync(folder, { recursive: true })
+})
+
+test('a data file from version 1.2 opens and gets the new columns', () => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'beetroot-')), 'old.db')
+  const old = openDb(file)
+  for (const c of ['loaded_kg', 'empty_kg', 'slip_no', 'charges', 'bank_account_id']) old.exec(`ALTER TABLE trades DROP COLUMN ${c}`)
+  old.exec('ALTER TABLE expenses DROP COLUMN bank_account_id; ALTER TABLE trade_payments DROP COLUMN bank_account_id; DROP TABLE capital; DROP TABLE bank_accounts')
+  old.exec("INSERT INTO parties (type, name, created_at) VALUES ('customer', 'Old buyer', 1)")
+  old.exec("INSERT INTO trades (kind, bill_no, date, party_id, gross_kg, net_kg, rate, rate_per, total, balance, created_at) VALUES ('sales', 'S-0001', '2026-12-01', 1, 10, 10, 5, 'kg', 50, 50, 1)")
+  old.close()
+  const again = openDb(file)
+  const t = toTrade(again.prepare('SELECT * FROM trades').get())
+  assert.deepEqual(t.charges, [])
+  assert.equal(t.total, 50)
+  again.close()
+  fs.rmSync(path.dirname(file), { recursive: true })
 })

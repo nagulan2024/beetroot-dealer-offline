@@ -17,11 +17,16 @@ To look around first, use **Settings → Add sample entries**. Delete them there
 | Page | What it does |
 | --- | --- |
 | Home | New purchase, new sale, payment and expense buttons, today's entries, what is to receive and pay, stock in hand. |
+| Business dashboard | A tab each for sales, purchases, income, expenses and (owner) the cash book, with totals, a chart and the latest entries. |
 | Purchases / Sales | Register of bills with totals. Open a bill to read it, receive or pay money, print, edit or delete it. |
-| Accounts | Buyers and farmers, each with a ledger and pending bills. One payment settles pending bills, oldest first. |
-| More | Expenses, stock, day book (any one day), reports, settings, sign out. |
+| Buyers / Farmers | Buyers and farmers, each with a ledger and pending bills. One payment settles pending bills, oldest first. |
+| Expenses, Stock, Day book, Reports | Expenses by type, stock with spoilage, any one day, and reports. The owner can save a full report of a period in one Excel file. |
+| Cash and bank (owner) | Opening cash, bank accounts and the money now in each. |
+| Cash & Capital (owner) | The owner's own money: capital, credits, deposits and money taken out, with a running balance. It is kept apart from the business. |
 
-A bill needs only a name, weight, rate, and whether it is paid. Bags, less weight, size, vehicle and rate per bag or ton are under **More details**.
+On computers the pages are in the side menu. On phones the main ones are at the bottom and the rest under More.
+
+A bill needs only a name, weight, rate, and whether it is paid. Bags, less weight, size, vehicle and rate per bag or ton are under **More details**, and so are the weighbridge weights (loaded lorry − empty lorry), slip number and slip photo. **Add charge** puts lines such as loading or commission on a bill; the owner can set usual ones in Settings. Payments are by cash, bank, UPI or cheque and can name a bank account.
 
 **Keyboard**
 
@@ -36,8 +41,9 @@ Lists and reports export to PDF, Excel and print. PDF files support English lett
 
 **How amounts are worked out**
 
-- Net weight = weight − less weight. Total = net weight × rate, or bags × rate.
+- Net weight = weight − less weight. Total = net weight × rate, or bags × rate, plus or minus the charges.
 - Profit = sold − bought − expenses. Unsold stock counts as bought.
+- Cash book balance = opening cash and bank balances + received − paid to farmers − expenses.
 - Money received and paid is counted on the day it changed hands, also for older bills.
 
 ## Security
@@ -48,9 +54,10 @@ Lists and reports export to PDF, Excel and print. PDF files support English lett
 | Five wrong passwords lock that login on that device for 5 minutes. | `server/security.js` |
 | Automatic sign-out after 30 minutes without use, unless "keep me signed in" is ticked (30 days). A new password signs out other devices. | `server/auth.js`, `server/app.js` |
 | Phones and other computers are refused until the owner turns them on. The first setup works only on the main computer. | `server/security.js`, `server/app.js` |
-| Owner and staff logins. The server refuses deleting, logins, activity, backup, restore and settings for staff. | `server/app.js` |
+| Owner and staff logins. The server never sends staff the owner's capital, opening balances or full bank account numbers, and refuses them deleting, logins, activity, backup, restore and settings for staff. | `server/app.js` |
 | Activity list: who added, changed or deleted what, and wrong password tries. | `server/db.js`, `server/app.js` |
 | Deleting all entries or loading a backup needs the owner's password again. | `server/app.js` |
+| Automatic backup can be set up only on the main computer, and it deletes only backup files that it made. | `server/app.js`, `server/backup.js` |
 | Browser rules (CSP) that allow only the app's own files, and a check that refuses other websites. | `server/security.js` |
 
 What it cannot do:
@@ -61,7 +68,7 @@ What it cannot do:
 
 ## Data and backup
 
-All data is in `data/beetroot-dealer.db` on the main computer. It is never uploaded and never committed to git. Use **Settings → Download backup** often and keep the file on a pen drive or phone. The backup file holds all business data, so keep it private.
+All data is in `data/beetroot-dealer.db` on the main computer. It is never uploaded and never committed to git. Use **Settings → Download backup** often and keep the file on a pen drive or phone, or let **Settings → Automatic backup** save one to a folder every day, week, or 2 or 4 weeks while the app is running. The backup file holds all business data, so keep it private.
 
 ## For developers
 

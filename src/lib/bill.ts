@@ -8,14 +8,17 @@ type Kind = 'sales' | 'purchases'
 function parts(t: Trade, kind: Kind) {
   const biz = getBusiness()
   const sale = kind === 'sales'
+  const goods = t.total - t.charges.reduce((a, c) => a + c.sign * c.amount, 0)
   return {
     name: biz.name || 'Beetroot Dealer',
     contact: [biz.address, biz.phone && `Ph: ${biz.phone}`, biz.gstin && `GSTIN: ${biz.gstin}`].filter(Boolean).join('  |  '),
     title: sale ? 'Sales bill' : 'Purchase bill',
     partyLabel: sale ? 'Buyer' : 'Farmer / supplier',
     head: ['Beetroot', 'Bags', 'Weight', 'Less', 'Net', 'Rate (Rs)', 'Amount (Rs)'],
-    row: [GRADE_LABELS[t.grade], t.bags ? String(t.bags) : '-', kg(t.grossKg), t.lessKg ? kg(t.lessKg) : '-', kg(t.netKg), `${amount(t.rate)} / ${t.ratePer}`, amount(t.total)],
+    row: [GRADE_LABELS[t.grade], t.bags ? String(t.bags) : '-', kg(t.grossKg), t.lessKg ? kg(t.lessKg) : '-', kg(t.netKg), `${amount(t.rate)} / ${t.ratePer}`, amount(goods)],
+    slip: [t.slipNo && `Weighbridge slip: ${t.slipNo}`, t.loadedKg !== undefined && `Loaded lorry ${kg(t.loadedKg)}, empty lorry ${kg(t.emptyKg || 0)}`].filter(Boolean).join('. '),
     sums: [
+      ...t.charges.map((c) => [`${c.sign < 0 ? 'Less: ' : ''}${c.label}`, c.amount]),
       ['Total', t.total],
       [sale ? 'Received' : 'Paid', t.paid],
       ['Balance', t.balance],
@@ -26,7 +29,7 @@ function parts(t: Trade, kind: Kind) {
 /** One bill as an A5 PDF file. */
 export async function billPDF(t: Trade, kind: Kind) {
   const p = parts(t, kind)
-  if (![p.name, p.contact, t.partyName, t.notes || ''].every(isLatin)) throw new Error(PDF_LANGUAGE_ERROR)
+  if (![p.name, p.contact, t.partyName, t.notes || '', p.slip, ...t.charges.map((c) => c.label)].every(isLatin)) throw new Error(PDF_LANGUAGE_ERROR)
   const [{ jsPDF }, { default: autoTable }] = await Promise.all([import('jspdf'), import('jspdf-autotable')])
   const doc = new jsPDF({ unit: 'pt', format: 'a5' })
   const w = doc.internal.pageSize.getWidth()
@@ -60,12 +63,13 @@ export async function billPDF(t: Trade, kind: Kind) {
   // @ts-expect-error lastAutoTable is added by the plugin
   let y = doc.lastAutoTable.finalY + 22
   for (const [k, v] of p.sums) {
-    const strong = k !== 'Received' && k !== 'Paid'
+    const strong = k === 'Total' || k === 'Balance'
     doc.setFont('helvetica', strong ? 'bold' : 'normal').setFontSize(strong ? 11 : 10)
-    doc.text(k, R - 150, y).text(`Rs ${amount(v)}`, R, y, { align: 'right' })
+    doc.text(k, R - 250, y).text(`Rs ${amount(v)}`, R, y, { align: 'right' })
     y += 17
   }
-  if (t.notes) doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(80).text(`Note: ${t.notes}`, L, y + 8, { maxWidth: w - 2 * L })
+  if (p.slip) doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(80).text(p.slip, L, (y += 8), { maxWidth: w - 2 * L })
+  if (t.notes) doc.setFont('helvetica', 'normal').setFontSize(9).setTextColor(80).text(`Note: ${t.notes}`, L, y + 14, { maxWidth: w - 2 * L })
   doc.setFont('helvetica', 'normal').setTextColor(100).setFontSize(8.5).text('Signature', R, h - 34, { align: 'right' })
   doc.save(`${t.billNo}-${t.partyName.replace(/[\\/:*?"<>|]/g, ' ')}.pdf`)
 }
@@ -83,6 +87,6 @@ export function printBill(t: Trade, kind: Kind) {
   <div class="top"><div><b>${p.title}</b><div class="m">${p.partyLabel}</div><b>${esc(t.partyName)}</b></div>
   <div class="r">No: ${esc(t.billNo)}<br>Date: ${fmtDate(t.date)}${t.vehicleNo ? `<br>Vehicle: ${esc(t.vehicleNo)}` : ''}</div></div>
   <table><tr>${cells('th', p.head)}</tr><tr>${cells('td', p.row)}</tr></table>
-  <div class="s">${p.sums.map(([k, v]) => `<div><span>${k}</span><span>Rs ${amount(v)}</span></div>`).join('')}</div>
-  ${t.notes ? `<p>Note: ${esc(t.notes)}</p>` : ''}<div class="sign m">Signature</div></body></html>`)
+  <div class="s">${p.sums.map(([k, v]) => `<div><span>${esc(k)}</span><span>Rs ${amount(v)}</span></div>`).join('')}</div>
+  ${p.slip ? `<p>${esc(p.slip)}</p>` : ''}${t.notes ? `<p>Note: ${esc(t.notes)}</p>` : ''}<div class="sign m">Signature</div></body></html>`)
 }

@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
-import { outstanding, stockKg, sum, totalsFor, useAllData } from '../lib/data'
+import { capitalLines, moneyIn, outstanding, stockKg, sum, totalsFor, useAllData } from '../lib/data'
+import { useAuth } from '../lib/auth'
 import { amount, CATEGORY_LABELS, kg, longDate, money, today } from '../lib/format'
 import { useEntry, KEYS } from '../components/Entry'
 import { Empty, Lines, Loading, PageHead, Panel } from '../components/ui'
@@ -21,6 +22,7 @@ interface Line {
 export function Home() {
   const data = useAllData()
   const open = useEntry()
+  const { isOwner } = useAuth()
   if (!data) return <Loading />
   const day = today()
   const t = totalsFor(data, { from: day, to: day })
@@ -28,6 +30,10 @@ export function Home() {
   const buyers = owing('customer')
   const farmers = owing('supplier')
   const stock = stockKg(data)
+  const places = isOwner ? moneyIn(data) : new Map()
+  const cash = places.get('cash') || 0
+  const bank = sum([...places], ([k, v]) => (k === 'cash' ? 0 : v))
+  const capital = capitalLines(data).at(-1)?.balance || 0
   const on = <T extends { date: string }>(rows: T[]) => rows.filter((r) => r.date === day)
   const bills = (['sales', 'purchases'] as const).flatMap((kind) => on(data[kind]).map((b): Line => ({ id: b.billNo, at: b.createdAt, type: kind === 'sales' ? 'Sale' : 'Purchase', bill: b.billNo, name: b.partyName, kg: b.netKg, value: b.total, due: b.balance, go: () => open({ kind: 'bill', of: kind, trade: b }) })))
   const older = (['sales', 'purchases'] as const).flatMap((kind) => data[kind].filter((b) => b.date !== day).flatMap((b) => on(b.payments).map((p, i): Line => ({ id: `${b.billNo}-${i}`, at: 0, type: kind === 'sales' ? 'Received' : 'Paid', bill: b.billNo, name: b.partyName, value: p.amount, go: () => open({ kind: 'bill', of: kind, trade: b }) }))))
@@ -72,10 +78,17 @@ export function Home() {
                 { label: 'To receive from buyers', to: '/people/buyers', value: money(sum(buyers, (r) => r.balance)), strong: true },
                 { label: 'To pay to farmers', to: '/people/farmers', value: money(sum(farmers, (r) => r.balance)), strong: true },
                 { label: 'Stock in hand', to: '/stock', value: kg(stock), warn: stock < 0, strong: true },
+                ...(isOwner
+                  ? [
+                      { label: 'Cash in hand', to: '/bank', value: money(cash), warn: cash < 0, strong: true },
+                      { label: 'In bank', to: '/bank', value: money(bank), warn: bank < 0, strong: true },
+                      { label: 'Own capital', to: '/capital', value: money(capital), warn: capital < 0, strong: true },
+                    ]
+                  : []),
               ]}
             />
           </Panel>
-          <Panel title="Today" className="max-lg:hidden">
+          <Panel title="Today" className="max-lg:hidden" right={<Link to="/business" className="text-accent-700 font-semibold hover:underline">Business dashboard</Link>}>
             <Lines
               rows={[
                 { label: 'Purchases', value: money(t.purchases) },

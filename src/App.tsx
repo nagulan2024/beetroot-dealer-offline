@@ -9,6 +9,9 @@ import { MorePage } from './pages/More'
 import { DayBook } from './pages/DayBook'
 import { TradesPage } from './pages/Trades'
 import { ExpensesPage } from './pages/Expenses'
+import { BusinessPage } from './pages/Business'
+import { BankPage } from './pages/Bank'
+import { CapitalPage } from './pages/Capital'
 import { StockPage } from './pages/Stock'
 import { PeoplePage } from './pages/People'
 import { ReportsPage } from './pages/Reports'
@@ -48,6 +51,9 @@ export default function App() {
                 <Route path="buying" element={<TradesPage key="b" kind="purchases" />} />
                 <Route path="selling" element={<TradesPage key="s" kind="sales" />} />
                 <Route path="expenses" element={<ExpensesPage />} />
+                <Route path="business/:tab?" element={<BusinessPage />} />
+                <Route path="bank" element={<BankPage />} />
+                <Route path="capital" element={<CapitalPage />} />
                 <Route path="stock" element={<StockPage />} />
                 <Route path="people/:tab?/:id?" element={<PeoplePage />} />
                 <Route path="reports/:id?" element={<ReportsPage />} />

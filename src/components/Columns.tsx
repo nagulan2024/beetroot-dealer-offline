@@ -11,7 +11,8 @@ export interface Series {
 export function Columns({ data, series, title }: { data: ({ label: string } & Record<string, number | string>)[]; series: Series[]; title: string }) {
   const [hover, setHover] = useState<number | null>(null)
   const top = niceMax(Math.max(1000, ...data.flatMap((d) => series.map((s) => Number(d[s.key]) || 0))))
-  const W = 640
+  // Drawn narrower on phones, so that the words stay readable when it is fitted to the screen.
+  const W = window.innerWidth < 640 ? 350 : 640
   const H = 230
   const L = 62
   const T = 8
@@ -51,7 +52,7 @@ export function Columns({ data, series, title }: { data: ({ label: string } & Re
                 return h > 0 && <path key={s.key} d={`M${x} ${b}V${b - h + r}q0 ${-r} ${r} ${-r}h${bar - 2 * r}q${r} 0 ${r} ${r}V${b}Z`} fill={s.color} />
               })}
               <text x={L + i * slot + slot / 2} y={H - 8} textAnchor="middle" fontSize="13" fill="#52525b">
-                {d.label}
+                {slot < 30 && i % 2 === 0 ? '' : d.label}
               </text>
             </g>
           )

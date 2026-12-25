@@ -1,3 +1,4 @@
+import type { Workbook } from 'exceljs'
 import { amount, fmtDate } from './format'
 import { getBusiness } from './store'
 
@@ -88,11 +89,20 @@ export async function exportPDF<T>(spec: ExportSpec<T>) {
   doc.save(`${spec.filename}.pdf`)
 }
 
-export async function exportExcel<T>(spec: ExportSpec<T>) {
+export const exportExcel = <T,>(spec: ExportSpec<T>) => exportWorkbook([spec], spec.filename)
+
+/** One Excel file with a sheet for each table. */
+export async function exportWorkbook(specs: ExportSpec<any>[], filename: string) { // eslint-disable-line @typescript-eslint/no-explicit-any
   const ExcelJS = (await import('exceljs')).default
-  const biz = await business()
   const wb = new ExcelJS.Workbook()
-  wb.creator = biz.name
+  wb.creator = getBusiness().name
+  for (const spec of specs) addSheet(wb, spec)
+  const buf = await wb.xlsx.writeBuffer()
+  downloadBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${filename}.xlsx`)
+}
+
+function addSheet<T>(wb: Workbook, spec: ExportSpec<T>) {
+  const biz = getBusiness()
   const ws = wb.addWorksheet(spec.title.slice(0, 31).replace(/[\\/?*[\]:]/g, ' '))
   ws.addRow([biz.name]).font = { bold: true, size: 14, color: { argb: 'FF272C33' } }
   ws.addRow([spec.title]).font = { bold: true, size: 12 }
@@ -128,8 +138,6 @@ export async function exportExcel<T>(spec: ExportSpec<T>) {
     col.width = Math.min(40, Math.max(10, max + 3))
   })
   ws.views = [{ state: 'frozen', ySplit: head.number }]
-  const buf = await wb.xlsx.writeBuffer()
-  downloadBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `${spec.filename}.xlsx`)
 }
 
 export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)

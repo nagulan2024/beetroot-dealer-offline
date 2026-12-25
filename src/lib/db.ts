@@ -3,7 +3,7 @@
 export type Role = 'owner' | 'staff'
 export type RatePer = 'kg' | 'bag' | 'ton'
 export type Grade = 'mixed' | 'big' | 'medium' | 'small'
-export type PayMode = 'cash' | 'bank' | 'upi'
+export type PayMode = 'cash' | 'bank' | 'upi' | 'cheque'
 export type PartyType = 'supplier' | 'customer'
 export type ExpenseCategory = 'lorry' | 'labour' | 'packing' | 'market' | 'other'
 
@@ -27,15 +27,27 @@ export interface Party {
   createdAt: number
 }
 
-export interface PaymentEntry {
+/** How money was paid. Bank, UPI and cheque can name one of the dealer's bank accounts. */
+export interface PaidBy {
+  mode: PayMode
+  bankAccountId?: number
+}
+
+export interface PaymentEntry extends PaidBy {
   date: string
   amount: number
-  mode: PayMode
   note?: string
 }
 
+/** An extra line on a bill: added to the total (1) or taken off it (-1). */
+export interface Charge {
+  label: string
+  amount: number
+  sign: 1 | -1
+}
+
 /** Shared shape for purchases and sales. `paid` = amount paid (purchase) or received (sale). */
-export interface Trade {
+export interface Trade extends PaidBy {
   id?: number
   billNo: string
   date: string // yyyy-mm-dd
@@ -53,7 +65,12 @@ export interface Trade {
   total: number
   paid: number
   balance: number
-  mode: PayMode
+  charges: Charge[]
+  /** Weighbridge: grossKg = loadedKg - emptyKg. */
+  loadedKg?: number
+  emptyKg?: number
+  slipNo?: string
+  hasPhoto?: boolean
   notes?: string
   payments: PaymentEntry[]
   createdAt: number
@@ -61,13 +78,12 @@ export interface Trade {
   updatedAt?: number
 }
 
-export interface Expense {
+export interface Expense extends PaidBy {
   id?: number
   date: string
   category: ExpenseCategory
   paidTo: string
   amount: number
-  mode: PayMode
   vehicleNo?: string
   notes?: string
   createdAt: number
@@ -81,6 +97,34 @@ export interface StockEntry {
   kind: 'waste' | 'add'
   kg: number
   reason?: string
+  createdAt: number
+  createdBy: string
+}
+
+/** One of the dealer's own accounts. Staff get only the bank name and the last 4 digits. */
+export interface BankAccount {
+  id: number
+  bankName: string
+  last4: string
+  active: boolean
+  holder?: string
+  accountNo?: string
+  ifsc?: string
+  branch?: string
+  upiId?: string
+  openingBalance?: number
+}
+
+export type CapitalType = 'opening' | 'add' | 'credit' | 'deposit' | 'withdraw'
+
+/** The owner's own money, kept apart from the business. */
+export interface CapitalEntry extends PaidBy {
+  id: number
+  date: string
+  type: CapitalType
+  person: string
+  amount: number
+  notes: string
   createdAt: number
   createdBy: string
 }

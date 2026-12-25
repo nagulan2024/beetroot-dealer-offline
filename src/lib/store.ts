@@ -1,7 +1,7 @@
 // Small shared cache of server data. Screens read it with hooks; any change calls refresh() so every screen updates.
 import { useEffect, useSyncExternalStore } from 'react'
 import { api, getToken } from './api'
-import type { BusinessProfile, Expense, Party, StockEntry, Trade } from './db'
+import type { BankAccount, BusinessProfile, CapitalEntry, Charge, Expense, Party, StockEntry, Trade } from './db'
 
 export interface AllData {
   parties: Party[]
@@ -9,6 +9,12 @@ export interface AllData {
   sales: Trade[]
   expenses: Expense[]
   stock: StockEntry[]
+  bankAccounts: BankAccount[]
+  /** Empty for staff, and opening cash is 0. */
+  capital: CapitalEntry[]
+  openingCash: number
+  /** Lines that a new bill starts with. */
+  defaultCharges: Record<'sales' | 'purchases', Charge[]>
 }
 
 interface State {

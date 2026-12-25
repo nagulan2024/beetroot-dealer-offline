@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react'
 import { NavLink, Navigate, useParams } from 'react-router-dom'
-import { groupByPeriod, outstanding, sum, totalsFor, useAllData, type PartyOutstanding, type PeriodRow } from '../lib/data'
-import { amount, CATEGORIES, CATEGORY_LABELS, fmtDate, fmtMonth, kg, money, rangeFor, rangeLabel, today } from '../lib/format'
+import { groupByPeriod, outstanding, sum, totalsFor, useAllData, type AllData, type PartyOutstanding, type PeriodRow } from '../lib/data'
+import { amount, CATEGORIES, CATEGORY_LABELS, fmtDate, fmtMonth, kg, money, PRESET_LABELS, rangeFor, rangeLabel, today } from '../lib/format'
 import { useAuth } from '../lib/auth'
+import { fullReport } from '../lib/fullReport'
 import type { ExportSpec } from '../lib/export'
 import { Columns } from '../components/Columns'
-import { Empty, Figures, Lines, Loading, PageHead } from '../components/ui'
+import { Empty, Figures, Lines, Loading, PageHead, useUi } from '../components/ui'
 import { Table, type Column } from '../components/Table'
 import { DateRangePicker, Toolbar } from '../components/Filters'
 import { ExportMenu } from '../components/ExportMenu'
@@ -27,7 +28,7 @@ export function ReportsPage() {
   if (!list.some((r) => r.id === id)) return <Navigate to="/reports/daily" replace />
   return (
     <>
-      <PageHead title="Reports" />
+      <PageHead title="Reports" actions={isOwner && data && <FullReport data={data} />} />
       <div className="grid lg:grid-cols-[14rem_minmax(0,1fr)] gap-3 items-start">
         <nav className="flex lg:flex-col overflow-x-auto sheet no-print" aria-label="Reports">
           {list.map((r) => (
@@ -40,6 +41,37 @@ export function ReportsPage() {
           {!data ? <Loading /> : id === 'daily' ? <Accounts key="d" period="day" /> : id === 'monthly' ? <Accounts key="m" period="month" /> : id === 'income' ? <Income /> : id === 'profit' ? <ProfitLoss /> : <Dues key={id} type={id === 'buyers' ? 'customer' : 'supplier'} />}
         </div>
       </div>
+    </>
+  )
+}
+
+/** Everything of the chosen period in one Excel file. */
+function FullReport({ data }: { data: AllData }) {
+  const { toast } = useUi()
+  const [preset, setPreset] = useState<'month' | 'lastMonth' | 'fy' | 'all'>('fy')
+  const [busy, setBusy] = useState(false)
+  const run = async () => {
+    setBusy(true)
+    try {
+      await fullReport(data, rangeFor(preset))
+      toast('Full report downloaded')
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    }
+    setBusy(false)
+  }
+  return (
+    <>
+      <select className="input w-auto pr-7" value={preset} onChange={(e) => setPreset(e.target.value as typeof preset)} aria-label="Period of the full report">
+        {(['month', 'lastMonth', 'fy', 'all'] as const).map((p) => (
+          <option key={p} value={p}>
+            {PRESET_LABELS[p]}
+          </option>
+        ))}
+      </select>
+      <button className="btn btn-main" onClick={run} disabled={busy}>
+        {busy ? 'Preparing…' : 'Full report (Excel)'}
+      </button>
     </>
   )
 }

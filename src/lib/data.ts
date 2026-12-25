@@ -1,5 +1,5 @@
-import type { ExpenseCategory, Party, PartyType, PayMode, Trade } from './db'
-import { CATEGORIES, inRange, monthKey, round2 } from './format'
+import type { CapitalEntry, Expense, ExpenseCategory, PaidBy, Party, PartyType, Trade } from './db'
+import { CAPITAL_SIGN, CATEGORIES, CATEGORY_LABELS, inRange, monthKey, round2 } from './format'
 import { useStore, type AllData } from './store'
 
 export type { AllData }
@@ -10,6 +10,12 @@ export function useAllData(): AllData | undefined {
 }
 
 export const sum = <T,>(rows: T[], f: (r: T) => number) => round2(rows.reduce((a, r) => a + (Number(f(r)) || 0), 0))
+
+export function groupBy<T>(rows: T[], key: (r: T) => string): [string, T[]][] {
+  const m = new Map<string, T[]>()
+  for (const r of rows) m.set(key(r), [...(m.get(key(r)) || []), r])
+  return [...m]
+}
 
 export interface Totals {
   /** Value of bills made in the period. */
@@ -114,7 +120,7 @@ export function outstanding(d: AllData, type: PartyType): PartyOutstanding[] {
 export interface StatementLine {
   date: string
   text: string
-  mode?: PayMode
+  by?: PaidBy
   bill: number
   paid: number
   balance: number
@@ -124,12 +130,64 @@ export interface StatementLine {
 export function statement(row: PartyOutstanding, trades: Trade[]): StatementLine[] {
   const lines = trades
     .flatMap((t) => [
-      { date: t.date, order: 0, at: t.createdAt, text: `Bill ${t.billNo}`, bill: t.total, paid: 0, mode: undefined as PayMode | undefined },
-      ...t.payments.map((p) => ({ date: p.date, order: 1, at: t.createdAt, text: `Payment for ${t.billNo}`, bill: 0, paid: p.amount, mode: p.mode })),
+      { date: t.date, order: 0, at: t.createdAt, text: `Bill ${t.billNo}`, bill: t.total, paid: 0, by: undefined as PaidBy | undefined },
+      ...t.payments.map((p) => ({ date: p.date, order: 1, at: t.createdAt, text: `Payment for ${t.billNo}`, bill: 0, paid: p.amount, by: p })),
     ])
     .sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order || a.at - b.at)
   let balance = row.opening
-  return lines.map(({ date, text, bill, paid, mode }) => ({ date, text, bill, paid, mode, balance: (balance = round2(balance + bill - paid)) }))
+  return lines.map(({ date, text, bill, paid, by }) => ({ date, text, bill, paid, by, balance: (balance = round2(balance + bill - paid)) }))
+}
+
+export interface CashLine {
+  id: string
+  date: string
+  type: 'Received' | 'Paid' | 'Expense'
+  name: string
+  detail: string
+  by: PaidBy
+  in: number
+  out: number
+  bill?: { kind: 'sales' | 'purchases'; trade: Trade }
+  expense?: Expense
+}
+
+/** Every payment of the business in date order: money from buyers, money to farmers and expenses. The owner's own money is not in it. */
+export function cashLines(d: AllData): CashLine[] {
+  const lines: (CashLine & { at: number })[] = []
+  for (const kind of ['sales', 'purchases'] as const)
+    for (const t of d[kind])
+      t.payments.forEach((p, i) => {
+        // A correction on an edited bill can be negative, so the money goes the other way.
+        const n = kind === 'sales' ? p.amount : -p.amount
+        lines.push({ id: `${t.billNo}-${i}`, at: t.createdAt, date: p.date, type: kind === 'sales' ? 'Received' : 'Paid', name: t.partyName, detail: `Bill ${t.billNo}`, by: p, in: Math.max(0, n), out: Math.max(0, -n), bill: { kind, trade: t } })
+      })
+  for (const e of d.expenses) lines.push({ id: `e${e.id}`, at: e.createdAt, date: e.date, type: 'Expense', name: e.paidTo, detail: CATEGORY_LABELS[e.category], by: e, in: 0, out: e.amount, expense: e })
+  return lines.sort((a, b) => a.date.localeCompare(b.date) || a.at - b.at)
+}
+
+/** Where money is kept: the cash box, one bank account, or bank payments that did not name an account. */
+export type Place = 'cash' | 'unnamed' | number
+export const placeOf = (by: PaidBy): Place => (by.mode === 'cash' ? 'cash' : by.bankAccountId ?? 'unnamed')
+
+/** Money now in each place: opening amount + in - out. */
+export function moneyIn(d: AllData): Map<Place, number> {
+  const m = new Map<Place, number>([['cash', d.openingCash], ...d.bankAccounts.map((a): [Place, number] => [a.id, a.openingBalance || 0])])
+  for (const l of cashLines(d)) m.set(placeOf(l.by), (m.get(placeOf(l.by)) || 0) + l.in - l.out)
+  for (const [k, v] of m) m.set(k, round2(v))
+  return m
+}
+
+export type CapitalLine = CapitalEntry & { signed: number; balance: number }
+
+/** The owner's own money in date order, with the balance after each entry. */
+export function capitalLines(d: AllData): CapitalLine[] {
+  let balance = 0
+  return [...d.capital]
+    .sort((a, b) => a.date.localeCompare(b.date) || a.createdAt - b.createdAt)
+    .map((c) => {
+      const signed = CAPITAL_SIGN[c.type] * c.amount
+      return { ...c, signed, balance: (balance = round2(balance + signed)) }
+    })
 }
 
 export const matches = (q: string, ...fields: (string | number | undefined)[]) => {

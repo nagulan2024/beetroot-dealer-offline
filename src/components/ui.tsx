@@ -106,7 +106,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
   return (
     <UiCtx.Provider value={{ toast, confirm }}>
       {children}
-      <div className="fixed z-[70] bottom-24 md:bottom-6 left-1/2 -translate-x-1/2 flex flex-col gap-2 w-[min(92vw,400px)] no-print" role="status">
+      <div className="fixed z-[70] bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 flex flex-col gap-2 w-[min(92vw,400px)] no-print" role="status">
         {toasts.map((t) => (
           <div key={t.id} className="flex items-start gap-2 rounded-md bg-ink text-white px-3 py-2 shadow-lg">
             {TOAST_ICON[t.kind]}

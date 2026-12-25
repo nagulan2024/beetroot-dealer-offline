@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Expense, StockEntry, Trade } from '../lib/db'
 import { stockKg, totalsFor, useAllData } from '../lib/data'
-import { addDays, amount, CATEGORY_LABELS, kg, longDate, MODE_LABELS, money, today } from '../lib/format'
+import { addDays, amount, CATEGORY_LABELS, kg, longDate, money, paidBy, today } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import { useEntry, type TradeKind } from '../components/Entry'
 import { Figures, Loading, PageHead, Panel } from '../components/ui'
@@ -40,7 +40,7 @@ export function DayBook() {
   const expenseColumns: Column<Expense>[] = [
     { key: 'type', header: 'Type', cell: (r) => CATEGORY_LABELS[r.category], phone: 'line' },
     { key: 'to', header: 'Paid to', cell: (r) => <span className="text-zinc-900">{r.paidTo}</span>, phone: 'title' },
-    { key: 'mode', header: 'Paid by', cell: (r) => MODE_LABELS[r.mode], phone: 'line' },
+    { key: 'mode', header: 'Paid by', cell: (r) => paidBy(r, data.bankAccounts), phone: 'line' },
     { key: 'amount', header: 'Amount (₹)', cell: (r) => amount(r.amount), align: 'right', phone: 'value' },
   ]
   const oldColumns: Column<OldPayment>[] = [

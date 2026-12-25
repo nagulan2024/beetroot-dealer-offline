@@ -1,12 +1,14 @@
 // Every form for adding or changing an entry opens from here, on any page.
-import { createContext, useCallback, useContext, useEffect, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
-import type { Expense, ExpenseCategory, Grade, Party, PartyType, PayMode, RatePer, StockEntry, Trade } from '../lib/db'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { Trash2 } from 'lucide-react'
+import type { BankAccount, CapitalEntry, CapitalType, Charge, Expense, ExpenseCategory, Grade, PaidBy, Party, PartyType, PayMode, RatePer, StockEntry, Trade } from '../lib/db'
 import { api } from '../lib/api'
 import { mutate } from '../lib/store'
 import { useAuth } from '../lib/auth'
 import { billPDF, printBill } from '../lib/bill'
+import { smallPhoto } from '../lib/image'
 import { stockKg, sum, useAllData } from '../lib/data'
-import { amount, CATEGORIES, CATEGORY_LABELS, fmtDate, GRADE_LABELS, kg, MODE_LABELS, money, round2, today } from '../lib/format'
+import { accountLabel, amount, CAPITAL_LABELS, CATEGORIES, CATEGORY_LABELS, fmtDate, GRADE_LABELS, kg, MODE_LABELS, money, paidBy, round2, today } from '../lib/format'
 import { Choice, Drawer, Field, FormButtons, Lines, useUi } from './ui'
 
 export type TradeKind = 'purchases' | 'sales'
@@ -17,6 +19,8 @@ type Entry =
   | { kind: 'bill'; of: TradeKind; trade: Trade }
   | { kind: 'money'; type?: PartyType; partyId?: number; bill?: Trade }
   | { kind: 'party'; type: PartyType; party?: Party }
+  | { kind: 'capital'; type?: CapitalType; entry?: CapitalEntry }
+  | { kind: 'account'; account?: BankAccount }
 
 const Ctx = createContext<(e: Entry) => void>(() => {})
 export const useEntry = () => useContext(Ctx)
@@ -46,6 +50,8 @@ export function EntryProvider({ children }: { children: ReactNode }) {
       {e?.kind === 'bill' && <BillView of={e.of} trade={e.trade} onClose={close} />}
       {e?.kind === 'money' && <MoneyForm type={e.type} partyId={e.partyId} bill={e.bill} onClose={close} />}
       {e?.kind === 'party' && <PartyForm type={e.type} party={e.party} onClose={close} />}
+      {e?.kind === 'capital' && <CapitalForm type={e.type} entry={e.entry} onClose={close} />}
+      {e?.kind === 'account' && <AccountForm account={e.account} onClose={close} />}
     </Ctx.Provider>
   )
 }
@@ -71,7 +77,29 @@ function useSave(onClose: () => void) {
 
 type AnyInput = ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
 const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
-const ModeChoice = ({ value, onChange }: { value: PayMode; onChange: (m: PayMode) => void }) => <Choice wide label="Payment mode" value={value} onChange={onChange} options={options(MODE_LABELS) as { value: PayMode; label: string }[]} />
+
+/** Cash, bank, UPI or cheque and, except for cash, which of the dealer's bank accounts. */
+function PaidByField({ value, onChange, label = 'Paid by', className = '' }: { value: PaidBy; onChange: (v: PaidBy) => void; label?: string; className?: string }) {
+  const all = useAllData()?.bankAccounts || []
+  const accounts = all.filter((a) => a.active || a.id === value.bankAccountId)
+  const change = (mode: PayMode) => onChange({ mode, bankAccountId: mode === 'cash' ? undefined : value.bankAccountId ?? (accounts.length === 1 ? accounts[0].id : undefined) })
+  return (
+    <div className={className}>
+      <span className="label">{label}</span>
+      <Choice wide label="Payment mode" value={value.mode} onChange={change} options={options(MODE_LABELS) as { value: PayMode; label: string }[]} />
+      {value.mode !== 'cash' && accounts.length > 0 && (
+        <select className="input mt-2" value={value.bankAccountId ?? ''} onChange={(e) => onChange({ ...value, bankAccountId: Number(e.target.value) || undefined })} aria-label="Bank account">
+          <option value="">Select bank account</option>
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {accountLabel(a)}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  )
+}
 const ErrorLine = ({ text }: { text: string }) => (text ? <p className="error" role="alert">{text}</p> : null)
 const number = { type: 'number', inputMode: 'decimal', min: '0' } as const
 
@@ -93,16 +121,32 @@ function TradeForm({ kind, trade, date, onClose }: { kind: TradeKind; trade?: Tr
     lessKg: trade?.lessKg ? String(trade.lessKg) : '',
     rate: trade ? String(trade.rate) : '',
     ratePer: (trade?.ratePer || 'kg') as RatePer,
-    mode: (trade?.mode || 'cash') as PayMode,
+    loadedKg: String(trade?.loadedKg ?? ''),
+    emptyKg: String(trade?.emptyKg ?? ''),
+    slipNo: trade?.slipNo || '',
     notes: trade?.notes || '',
   })
+  const [by, setBy] = useState<PaidBy>({ mode: trade?.mode || 'cash', bankAccountId: trade?.bankAccountId })
+  const [charges, setCharges] = useState<ChargeLine[]>(() => (trade?.charges || data?.defaultCharges[kind] || []).map((c) => ({ ...c, amount: c.amount ? String(c.amount) : '' })))
+  /** undefined: not touched, null: remove, text: a new photo */
+  const [photo, setPhoto] = useState<string | null>()
+  const savedId = useRef(trade?.id)
   const [pay, setPay] = useState<PayChoice>(!trade ? '' : trade.balance <= 0.004 ? 'full' : trade.paid ? 'part' : 'none')
   const [part, setPart] = useState(trade?.paid ? String(trade.paid) : '')
-  const [more, setMore] = useState(!!trade && !!(trade.bags || trade.lessKg || trade.vehicleNo || trade.notes || trade.grade !== 'mixed' || trade.ratePer !== 'kg'))
+  const [more, setMore] = useState(!!trade && !!(trade.bags || trade.lessKg || trade.vehicleNo || trade.slipNo || trade.hasPhoto || trade.loadedKg !== undefined || trade.notes || trade.grade !== 'mixed' || trade.ratePer !== 'kg'))
   const set = (k: keyof typeof f) => (e: AnyInput) => setF({ ...f, [k]: e.target.value })
   const n = (v: string) => Number(v) || 0
+  /** Both weighbridge weights typed: they give the weight. */
+  const weighed = f.loadedKg !== '' && f.emptyKg !== ''
+  const weigh = (k: 'loadedKg' | 'emptyKg') => (e: AnyInput) => {
+    const next = { ...f, [k]: e.target.value }
+    const load = Math.round((n(next.loadedKg) - n(next.emptyKg)) * 1000) / 1000
+    setF(next.loadedKg !== '' && next.emptyKg !== '' ? { ...next, grossKg: load > 0 ? String(load) : '' } : next)
+  }
   const net = Math.round((n(f.grossKg) - n(f.lessKg)) * 1000) / 1000
-  const total = Math.max(0, round2(n(f.rate) * (f.ratePer === 'bag' ? n(f.bags) : f.ratePer === 'ton' ? net / 1000 : net)))
+  const goods = Math.max(0, round2(n(f.rate) * (f.ratePer === 'bag' ? n(f.bags) : f.ratePer === 'ton' ? net / 1000 : net)))
+  const extra = round2(charges.reduce((a, c) => a + c.sign * n(c.amount), 0))
+  const total = goods ? round2(goods + extra) : 0
   const paid = pay === 'full' ? total : pay === 'part' ? round2(n(part)) : 0
   const names = data?.parties.filter((p) => p.type === (sale ? 'customer' : 'supplier')) || []
   const name = f.partyName.trim()
@@ -112,16 +156,26 @@ function TradeForm({ kind, trade, date, onClose }: { kind: TradeKind; trade?: Tr
   const submit = (e: FormEvent) => {
     e.preventDefault()
     if (!name) return setErr(`Enter the ${who.toLowerCase()}`)
+    if ((f.loadedKg === '') !== (f.emptyKg === '')) return setErr(`Enter the ${f.emptyKg === '' ? 'empty' : 'loaded'} lorry weight`)
+    if (weighed && !(n(f.loadedKg) > n(f.emptyKg))) return setErr('The loaded lorry must weigh more than the empty lorry')
     if (!(n(f.grossKg) > 0)) return setErr('Enter the weight in kg')
     if (!(net > 0)) return setErr('Less weight must be smaller than the weight')
     if (!(n(f.rate) > 0)) return setErr('Enter the rate')
     if (f.ratePer === 'bag' && !n(f.bags)) return setErr('The rate is per bag, so enter the number of bags')
+    if (charges.some((c) => n(c.amount) && !c.label.trim())) return setErr('Enter a name for each charge')
+    if (!(total > 0)) return setErr('The bill total must be more than 0. Check the charges.')
     if (!pay) return setErr('Choose the payment')
     if (pay === 'part' && !(paid > 0 && paid <= total)) return setErr(`Enter the amount paid, up to ${money(total)}`)
     // The server works out net weight, total and balance again and gives the bill number.
-    const body = { ...f, partyName: name, bags: n(f.bags), grossKg: n(f.grossKg), lessKg: n(f.lessKg), rate: n(f.rate), paid }
+    const body = { ...f, partyName: name, bags: n(f.bags), grossKg: n(f.grossKg), lessKg: n(f.lessKg), rate: n(f.rate), paid, ...by, charges: charges.map((c) => ({ ...c, amount: n(c.amount) })) }
     save(
-      () => (trade ? api<Trade>(`/trades/${kind}/${trade.id}`, { method: 'PUT', body }) : api<Trade>(`/trades/${kind}`, { body })),
+      async () => {
+        const id = savedId.current
+        const r = await (id ? api<Trade>(`/trades/${kind}/${id}`, { method: 'PUT', body }) : api<Trade>(`/trades/${kind}`, { body }))
+        savedId.current = r.id // if only the photo fails, pressing Save again must not make a second bill
+        if (photo !== undefined) await api(`/trades/${kind}/${r.id}/photo`, { method: 'PUT', body: { photo } })
+        return r
+      },
       (r) => `Bill ${r.billNo} saved`,
     )
   }
@@ -158,34 +212,39 @@ function TradeForm({ kind, trade, date, onClose }: { kind: TradeKind; trade?: Tr
           <input type="date" data-skip className="input" value={f.date} onChange={set('date')} required />
         </Field>
         <Field label="Weight (kg)" className="sm:col-span-2">
-          <input {...number} step="0.001" className="input" value={f.grossKg} onChange={set('grossKg')} />
+          <input {...number} step="0.001" className="input" value={f.grossKg} onChange={set('grossKg')} readOnly={weighed} title={weighed ? 'From the weighbridge weights below' : undefined} />
         </Field>
         <Field label={`Rate per ${f.ratePer} (₹)`} className="sm:col-span-2">
           <input {...number} step="0.01" className="input" value={f.rate} onChange={set('rate')} />
         </Field>
         <div className="max-sm:hidden sm:col-span-2">
           <span className="label">{n(f.lessKg) ? `Amount for ${kg(Math.max(0, net))}` : 'Amount (₹)'}</span>
-          <output className="block h-[34px] leading-8 px-2 border border-zinc-300 rounded-md bg-zinc-100 text-right tabular-nums">{amount(total)}</output>
+          <output className="block h-[34px] leading-8 px-2 border border-zinc-300 rounded-md bg-zinc-100 text-right tabular-nums">{amount(goods)}</output>
         </div>
+        <ChargeLines lines={charges} onChange={setCharges} />
         {sale && net > inHand && <p className="col-span-full -mt-2 text-sm text-red-800">Stock in hand is only {kg(inHand)}. You can still save.</p>}
         <div className="col-span-2 sm:col-span-3">
           <span className="label">Payment</span>
           <Choice wide label="Payment" value={pay} onChange={setPay} options={[{ value: 'full', label: 'Full' }, { value: 'part', label: 'Part' }, { value: 'none', label: 'Not paid' }]} />
         </div>
         {(pay === 'full' || pay === 'part') && (
-          <div className="col-span-2 sm:col-span-3">
-            <span className="label">Paid by</span>
-            <ModeChoice value={f.mode} onChange={(mode) => setF({ ...f, mode })} />
-          </div>
+          <PaidByField className="col-span-2 sm:col-span-3" value={by} onChange={setBy} />
         )}
         {pay === 'part' && (
           <Field label={`${sale ? 'Amount received' : 'Amount paid'} (₹)`} className="col-span-2 sm:col-span-3" hint={paid > 0 && paid <= total ? `${money(total - paid)} pending` : undefined}>
             <input {...number} step="0.01" className="input" value={part} onChange={(e) => setPart(e.target.value)} />
           </Field>
         )}
-        <button type="button" className="col-span-full justify-self-start h-9 font-semibold text-accent-700 hover:underline" onClick={() => setMore(!more)} aria-expanded={more}>
-          {more ? 'Hide more details' : 'More details (bags, less weight, size, vehicle)'}
-        </button>
+        <div className="col-span-full flex flex-wrap gap-x-6">
+          <button type="button" className="h-9 font-semibold text-accent-700 hover:underline" onClick={() => setMore(!more)} aria-expanded={more}>
+            {more ? 'Hide more details' : 'More details (bags, less weight, weighbridge)'}
+          </button>
+          {charges.length < 20 && (
+            <button type="button" className="h-9 font-semibold text-accent-700 hover:underline" onClick={() => setCharges([...charges, { label: '', amount: '', sign: 1 }])}>
+              Add charge
+            </button>
+          )}
+        </div>
         {more && (
           <>
             <Field label="Bags" className="sm:col-span-2">
@@ -213,6 +272,17 @@ function TradeForm({ kind, trade, date, onClose }: { kind: TradeKind; trade?: Tr
             <Field label="Vehicle no." className="col-span-2">
               <input className="input uppercase" value={f.vehicleNo} onChange={set('vehicleNo')} />
             </Field>
+            <h3 className="col-span-full font-semibold text-zinc-900 border-t border-zinc-300 pt-3">Weighbridge</h3>
+            <Field label="Loaded lorry (kg)" className="sm:col-span-2">
+              <input {...number} step="0.001" className="input" value={f.loadedKg} onChange={weigh('loadedKg')} />
+            </Field>
+            <Field label="Empty lorry (kg)" className="sm:col-span-2">
+              <input {...number} step="0.001" className="input" value={f.emptyKg} onChange={weigh('emptyKg')} />
+            </Field>
+            <Field label="Slip no." className="col-span-2">
+              <input className="input" value={f.slipNo} onChange={set('slipNo')} />
+            </Field>
+            <SlipPhoto has={photo === undefined ? !!trade?.hasPhoto : !!photo} preview={photo || undefined} onChange={setPhoto} onError={setErr} />
             <Field label="Note" className="col-span-full">
               <input className="input" value={f.notes} onChange={set('notes')} />
             </Field>
@@ -220,6 +290,60 @@ function TradeForm({ kind, trade, date, onClose }: { kind: TradeKind; trade?: Tr
         )}
       </form>
     </Drawer>
+  )
+}
+
+type ChargeLine = Omit<Charge, 'amount'> & { amount: string }
+
+/** Extra lines on a bill, such as loading or commission. Nothing shows until there is one. */
+export function ChargeLines({ lines, onChange }: { lines: ChargeLine[]; onChange: (v: ChargeLine[]) => void }) {
+  const set = (i: number, v: Partial<ChargeLine>) => onChange(lines.map((c, j) => (j === i ? { ...c, ...v } : c)))
+  if (!lines.length) return null
+  return (
+    <div className="col-span-full grid gap-2">
+      <span className="label mb-0">Charges</span>
+      {lines.map((c, i) => (
+        <div key={i} className="grid grid-cols-[minmax(0,1fr)_5.5rem_6.5rem_auto] gap-2">
+          <input className="input" value={c.label} maxLength={40} onChange={(e) => set(i, { label: e.target.value })} placeholder="Loading, commission" aria-label="Charge name" />
+          <select className="input" value={c.sign} onChange={(e) => set(i, { sign: e.target.value === '-1' ? -1 : 1 })} aria-label="Add or less">
+            <option value="1">Add</option>
+            <option value="-1">Less</option>
+          </select>
+          <input {...number} step="0.01" className="input" value={c.amount} onChange={(e) => set(i, { amount: e.target.value })} placeholder="₹" aria-label="Charge amount" />
+          <button type="button" className="icon-btn -ml-1" onClick={() => onChange(lines.filter((_, j) => j !== i))} aria-label={`Remove charge ${c.label}`}>
+            <Trash2 size={17} />
+          </button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function SlipPhoto({ has, preview, onChange, onError }: { has: boolean; preview?: string; onChange: (v: string | null) => void; onError: (text: string) => void }) {
+  const file = useRef<HTMLInputElement>(null)
+  const choose = async (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    try {
+      onChange(await smallPhoto(f))
+    } catch (err) {
+      onError((err as Error).message)
+    }
+  }
+  return (
+    <div className="col-span-full flex flex-wrap items-center gap-2">
+      <input ref={file} type="file" accept="image/*" className="hidden" data-skip onChange={choose} aria-label="Slip photo file" />
+      {preview && <img src={preview} alt="Weighbridge slip" className="h-20 border border-zinc-300" />}
+      <button type="button" className="btn btn-line" onClick={() => file.current?.click()}>
+        {has ? 'Change slip photo' : 'Add slip photo'}
+      </button>
+      {has && (
+        <button type="button" className="btn btn-text" onClick={() => onChange(null)}>
+          Remove photo
+        </button>
+      )}
+    </div>
   )
 }
 
@@ -231,6 +355,10 @@ function BillView({ of, trade: opened, onClose }: { of: TradeKind; trade: Trade;
   const { isOwner } = useAuth()
   const { confirm, toast } = useUi()
   const t = data?.[of].find((x) => x.id === opened.id) || opened
+  const [slip, setSlip] = useState<string>()
+  useEffect(() => {
+    if (t.hasPhoto) api<{ photo: string }>(`/trades/${of}/${t.id}/photo`).then((r) => setSlip(r.photo), () => {})
+  }, [of, t.id, t.hasPhoto])
   const remove = async () => {
     if (!(await confirm({ title: `Delete bill ${t.billNo}?`, message: `${t.partyName}, ${money(t.total)}. The bill and its payments will be deleted for good.`, confirmText: 'Delete bill' }))) return
     try {
@@ -243,12 +371,14 @@ function BillView({ of, trade: opened, onClose }: { of: TradeKind; trade: Trade;
   }
   const facts: [string, ReactNode][] = [
     ['Date', fmtDate(t.date)],
+    ...(t.loadedKg !== undefined ? ([['Loaded lorry', kg(t.loadedKg)], ['Empty lorry', kg(t.emptyKg || 0)]] as [string, string][]) : []),
     ['Weight', kg(t.grossKg)],
     ...(t.lessKg ? ([['Less weight', kg(t.lessKg)], ['Net weight', kg(t.netKg)]] as [string, string][]) : []),
     ...(t.bags ? ([['Bags', t.bags]] as [string, number][]) : []),
     ['Rate', `${money(t.rate)} per ${t.ratePer}`],
     ...(t.grade !== 'mixed' ? ([['Size', GRADE_LABELS[t.grade]]] as [string, string][]) : []),
     ...(t.vehicleNo ? ([['Vehicle', t.vehicleNo]] as [string, string][]) : []),
+    ...(t.slipNo ? ([['Weighbridge slip', t.slipNo]] as [string, string][]) : []),
     ...(t.notes ? ([['Note', t.notes]] as [string, string][]) : []),
   ]
   const due = t.balance > 0.004
@@ -286,12 +416,14 @@ function BillView({ of, trade: opened, onClose }: { of: TradeKind; trade: Trade;
         <Lines
           rows={[
             ...facts.map(([label, value]) => ({ label, value })),
+            ...t.charges.map((c) => ({ label: `${c.sign < 0 ? 'Less: ' : 'Add: '}${c.label}`, value: money(c.amount) })),
             { label: 'Total', value: money(t.total), strong: true },
-            ...t.payments.map((p) => ({ label: `${sale ? 'Received' : 'Paid'} ${fmtDate(p.date)}, ${MODE_LABELS[p.mode]}${p.note ? ` (${p.note})` : ''}`, value: money(p.amount) })),
+            ...t.payments.map((p) => ({ label: `${sale ? 'Received' : 'Paid'} ${fmtDate(p.date)}, ${paidBy(p, data?.bankAccounts || [])}${p.note ? ` (${p.note})` : ''}`, value: money(p.amount) })),
             { label: 'Pending', value: due ? money(t.balance) : 'Nil', warn: due, strong: true },
           ]}
         />
       </div>
+      {t.hasPhoto && slip && <img src={slip} alt="Weighbridge slip" className="mt-3 w-full border border-zinc-300" />}
     </Drawer>
   )
 }
@@ -303,7 +435,8 @@ function MoneyForm({ type: startType, partyId, bill, onClose }: { type?: PartyTy
   const [type, setType] = useState<PartyType>(startType || 'customer')
   const [id, setId] = useState(partyId ? String(partyId) : '')
   const pendingOf = (pid: number, of: PartyType) => sum((data?.[of === 'customer' ? 'sales' : 'purchases'] || []).filter((t) => t.partyId === pid), (t) => t.balance)
-  const [f, setF] = useState({ date: today(), amount: bill ? String(bill.balance) : partyId ? String(pendingOf(partyId, type)) : '', mode: 'cash' as PayMode })
+  const [f, setF] = useState({ date: today(), amount: bill ? String(bill.balance) : partyId ? String(pendingOf(partyId, type)) : '' })
+  const [by, setBy] = useState<PaidBy>({ mode: 'cash' })
   const people = (data?.parties || []).filter((p) => p.type === type).map((p) => ({ id: p.id!, name: p.name, due: bill ? bill.balance : pendingOf(p.id!, type) })).filter((p) => p.due > 0.004).sort((a, b) => b.due - a.due)
   const chosen = people.find((p) => String(p.id) === id)
   const buyer = type === 'customer'
@@ -313,7 +446,7 @@ function MoneyForm({ type: startType, partyId, bill, onClose }: { type?: PartyTy
     if (!chosen) return setErr(`Choose the ${buyer ? 'buyer' : 'farmer'}`)
     if (amount <= 0) return setErr('Enter the amount')
     if (amount > chosen.due) return setErr(`Only ${money(chosen.due)} is pending on bills`)
-    save(() => (bill ? api(`/trades/${buyer ? 'sales' : 'purchases'}/${bill.id}/payments`, { body: { ...f, amount } }) : api(`/parties/${chosen.id}/pay`, { body: { ...f, amount } })), () => `${money(amount)} ${buyer ? 'received from' : 'paid to'} ${chosen.name}`)
+    save(() => (bill ? api(`/trades/${buyer ? 'sales' : 'purchases'}/${bill.id}/payments`, { body: { ...f, ...by, amount } }) : api(`/parties/${chosen.id}/pay`, { body: { ...f, ...by, amount } })), () => `${money(amount)} ${buyer ? 'received from' : 'paid to'} ${chosen.name}`)
   }
   return (
     <Drawer form onClose={onClose} title={buyer ? 'Payment received' : 'Payment made'} footer={<FormButtons form="money-form" onClose={onClose} save="Save" busy={busy} />}>
@@ -358,10 +491,7 @@ function MoneyForm({ type: startType, partyId, bill, onClose }: { type?: PartyTy
         <Field label="Amount (₹)" hint={chosen && `${money(chosen.due)} pending. Change the amount for a part payment.`}>
           <input {...number} step="0.01" className="input" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
         </Field>
-        <div>
-          <span className="label">Paid by</span>
-          <ModeChoice value={f.mode} onChange={(mode) => setF({ ...f, mode })} />
-        </div>
+        <PaidByField value={by} onChange={setBy} />
         <Field label="Date">
           <input type="date" className="input" value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} required />
         </Field>
@@ -379,10 +509,10 @@ function ExpenseForm({ expense, date, onClose }: { expense?: Expense; date?: str
     category: (expense?.category || 'lorry') as ExpenseCategory,
     paidTo: expense?.paidTo || '',
     amount: expense ? String(expense.amount) : '',
-    mode: (expense?.mode || 'cash') as PayMode,
     vehicleNo: expense?.vehicleNo || '',
     notes: expense?.notes || '',
   })
+  const [by, setBy] = useState<PaidBy>({ mode: expense?.mode || 'cash', bankAccountId: expense?.bankAccountId })
   const set = (k: keyof typeof f) => (e: AnyInput) => setF({ ...f, [k]: e.target.value })
   const names = [...new Set((data?.expenses || []).filter((x) => x.category === f.category).map((x) => x.paidTo))]
   const submit = (e: FormEvent) => {
@@ -390,7 +520,7 @@ function ExpenseForm({ expense, date, onClose }: { expense?: Expense; date?: str
     const amount = round2(Number(f.amount) || 0)
     if (!f.paidTo.trim()) return setErr('Enter the name paid to')
     if (amount <= 0) return setErr('Amount must be more than 0')
-    const body = { ...f, amount }
+    const body = { ...f, ...by, amount }
     save(() => (expense ? api(`/expenses/${expense.id}`, { method: 'PUT', body }) : api('/expenses', { body })), () => 'Expense saved')
   }
   return (
@@ -419,10 +549,7 @@ function ExpenseForm({ expense, date, onClose }: { expense?: Expense; date?: str
             ))}
           </datalist>
         </Field>
-        <div className="col-span-2">
-          <span className="label">Paid by</span>
-          <ModeChoice value={f.mode} onChange={(mode) => setF({ ...f, mode })} />
-        </div>
+        <PaidByField className="col-span-2" value={by} onChange={setBy} />
         {f.category === 'lorry' && (
           <Field label="Vehicle" className="col-span-2">
             <input className="input uppercase" value={f.vehicleNo} onChange={set('vehicleNo')} />
@@ -501,6 +628,120 @@ function PartyForm({ type, party, onClose }: { type: PartyType; party?: Party; o
           <textarea className="input" rows={2} value={f.notes} onChange={set('notes')} />
         </Field>
         <ErrorLine text={err} />
+      </form>
+    </Drawer>
+  )
+}
+
+const CAPITAL_HINT: Record<CapitalType, string> = {
+  opening: 'Your own money when you start using this page.',
+  add: 'Your own money that you add.',
+  credit: 'Money that comes to you from outside this business, such as rent, or a deposit paid back.',
+  deposit: 'Money you give or keep somewhere, such as a fixed deposit or an advance.',
+  withdraw: 'Money you take out to spend.',
+}
+
+/** The owner's own money. It does not change the business accounts. */
+function CapitalForm({ type, entry, onClose }: { type?: CapitalType; entry?: CapitalEntry; onClose: () => void }) {
+  const data = useAllData()
+  const { err, setErr, busy, save } = useSave(onClose)
+  const [f, setF] = useState({ date: entry?.date || today(), type: entry?.type || type || (data?.capital.length ? 'add' : 'opening'), person: entry?.person || '', amount: entry ? String(entry.amount) : '', notes: entry?.notes || '' })
+  const [by, setBy] = useState<PaidBy>({ mode: entry?.mode || 'cash', bankAccountId: entry?.bankAccountId })
+  const set = (k: keyof typeof f) => (e: AnyInput) => setF({ ...f, [k]: e.target.value })
+  const needsName = f.type === 'credit' || f.type === 'deposit'
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const amount = round2(Number(f.amount) || 0)
+    if (amount <= 0) return setErr('Amount must be more than 0')
+    if (needsName && !f.person.trim()) return setErr('Enter the name')
+    const body = { ...f, ...by, amount }
+    save(() => (entry ? api(`/capital/${entry.id}`, { method: 'PUT', body }) : api('/capital', { body })), () => 'Entry saved')
+  }
+  return (
+    <Drawer form onClose={onClose} title={entry ? 'Edit capital entry' : 'New capital entry'} footer={<FormButtons form="capital-form" onClose={onClose} save="Save" busy={busy} />}>
+      <form id="capital-form" onSubmit={submit} noValidate className="grid grid-cols-2 gap-x-3 gap-y-4">
+        <Field label="Type" className="col-span-2" hint={CAPITAL_HINT[f.type]}>
+          <select className="input" value={f.type} onChange={set('type')}>
+            {options(CAPITAL_LABELS).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Amount (₹)">
+          <input {...number} step="0.01" className="input" value={f.amount} onChange={set('amount')} autoFocus={!entry} />
+        </Field>
+        <Field label="Date">
+          <input type="date" className="input" value={f.date} onChange={set('date')} required />
+        </Field>
+        <Field label={needsName ? 'Person, bank or place' : 'Name (optional)'} className="col-span-2">
+          <input className="input" list="capital-names" value={f.person} onChange={set('person')} autoComplete="off" />
+          <datalist id="capital-names">
+            {[...new Set((data?.capital || []).map((c) => c.person).filter(Boolean))].map((x) => (
+              <option key={x} value={x} />
+            ))}
+          </datalist>
+        </Field>
+        <PaidByField className="col-span-2" value={by} onChange={setBy} />
+        <Field label="Note" className="col-span-2">
+          <input className="input" value={f.notes} onChange={set('notes')} />
+        </Field>
+        <div className="col-span-2">
+          <ErrorLine text={err} />
+        </div>
+      </form>
+    </Drawer>
+  )
+}
+
+const BANKS = ['State Bank of India', 'Indian Bank', 'Indian Overseas Bank', 'Canara Bank', 'Union Bank of India', 'Bank of Baroda', 'Bank of India', 'Punjab National Bank', 'Central Bank of India', 'UCO Bank', 'HDFC Bank', 'ICICI Bank', 'Axis Bank', 'Kotak Mahindra Bank', 'IDBI Bank', 'Federal Bank', 'South Indian Bank', 'Karur Vysya Bank', 'City Union Bank', 'Tamilnad Mercantile Bank', 'IndusInd Bank', 'Yes Bank', 'IDFC First Bank', 'Tamil Nadu Grama Bank', 'India Post Payments Bank', 'District Central Co-operative Bank']
+
+function AccountForm({ account, onClose }: { account?: BankAccount; onClose: () => void }) {
+  const { err, setErr, busy, save } = useSave(onClose)
+  const [f, setF] = useState({ bankName: account?.bankName || '', holder: account?.holder || '', accountNo: account?.accountNo || '', ifsc: account?.ifsc || '', branch: account?.branch || '', upiId: account?.upiId || '', openingBalance: account?.openingBalance ? String(account.openingBalance) : '', active: account?.active ?? true })
+  const set = (k: keyof typeof f) => (e: AnyInput) => setF({ ...f, [k]: e.target.value })
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (!f.bankName.trim()) return setErr('Enter the bank name')
+    const body = { ...f, openingBalance: Number(f.openingBalance) || 0 }
+    save(() => (account ? api(`/bank-accounts/${account.id}`, { method: 'PUT', body }) : api('/bank-accounts', { body })), () => `${f.bankName.trim()} saved`)
+  }
+  return (
+    <Drawer form onClose={onClose} title={account ? 'Edit bank account' : 'New bank account'} footer={<FormButtons form="account-form" onClose={onClose} save="Save" busy={busy} />}>
+      <form id="account-form" onSubmit={submit} noValidate className="grid grid-cols-2 gap-x-3 gap-y-4">
+        <Field label="Bank name" className="col-span-2">
+          <input className="input" list="banks" value={f.bankName} onChange={set('bankName')} autoComplete="off" autoFocus={!account} />
+          <datalist id="banks">
+            {BANKS.map((b) => (
+              <option key={b} value={b} />
+            ))}
+          </datalist>
+        </Field>
+        <Field label="Account no." className="col-span-2">
+          <input className="input" inputMode="numeric" value={f.accountNo} onChange={set('accountNo')} autoComplete="off" />
+        </Field>
+        <Field label="Balance before using this app (₹)" className="col-span-2">
+          <input className="input" type="number" step="0.01" value={f.openingBalance} onChange={set('openingBalance')} />
+        </Field>
+        <Field label="Name on account" className="col-span-2">
+          <input className="input" value={f.holder} onChange={set('holder')} />
+        </Field>
+        <Field label="IFSC">
+          <input className="input uppercase" maxLength={11} value={f.ifsc} onChange={set('ifsc')} />
+        </Field>
+        <Field label="Branch">
+          <input className="input" value={f.branch} onChange={set('branch')} />
+        </Field>
+        <Field label="UPI ID" className="col-span-2">
+          <input className="input" value={f.upiId} onChange={set('upiId')} autoCapitalize="none" />
+        </Field>
+        <label className="col-span-2 flex items-center gap-2 h-9">
+          <input type="checkbox" className="size-4 accent-accent-700" checked={f.active} onChange={(e) => setF({ ...f, active: e.target.checked })} /> In use (shown when you enter a payment)
+        </label>
+        <div className="col-span-2">
+          <ErrorLine text={err} />
+        </div>
       </form>
     </Drawer>
   )

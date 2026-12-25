@@ -1,4 +1,4 @@
-import type { ExpenseCategory, Grade } from './db'
+import type { BankAccount, CapitalType, ExpenseCategory, Grade, PaidBy } from './db'
 
 const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 2 })
 const inr0 = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })
@@ -8,8 +8,8 @@ const num = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 })
 export const money = (n: number) => (Number.isInteger(round2(n || 0)) ? inr0 : inr).format(round2(n || 0))
 export const moneyShort = (n: number) => {
   const a = Math.abs(n)
-  if (a >= 1e7) return `₹${(n / 1e7).toFixed(2)} Cr`
-  if (a >= 1e5) return `₹${(n / 1e5).toFixed(2)} L`
+  if (a >= 1e7) return `₹${round2(n / 1e7)} Cr`
+  if (a >= 1e5) return `₹${round2(n / 1e5)} L`
   return inr0.format(n || 0)
 }
 /** Plain number with Indian grouping, for PDF/Excel where the ₹ glyph may not render. */
@@ -20,6 +20,11 @@ export const weight = (n: number) => (Math.abs(n) >= 1000 ? `${new Intl.NumberFo
 export const round2 = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100
 
 const pad = (n: number) => String(n).padStart(2, '0')
+/** Keys (yyyy-mm) of the last n months, oldest first. */
+export function lastMonths(n: number) {
+  const d = new Date()
+  return Array.from({ length: n }, (_, i) => isoDate(new Date(d.getFullYear(), d.getMonth() - n + 1 + i, 1)).slice(0, 7))
+}
 export const isoDate = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 export const today = () => isoDate(new Date())
 export const monthKey = (iso: string) => iso.slice(0, 7)
@@ -102,7 +107,17 @@ export function rangeLabel(r: DateRange) {
   return `${fmtDate(r.from)} to ${fmtDate(r.to)}`
 }
 
-export const MODE_LABELS = { cash: 'Cash', bank: 'Bank', upi: 'UPI' } as const
+export const MODE_LABELS = { cash: 'Cash', bank: 'Bank', upi: 'UPI', cheque: 'Cheque' } as const
+/** "Indian Bank 5678" */
+export const accountLabel = (a: BankAccount) => [a.bankName, a.last4].filter(Boolean).join(' ')
+/** How an entry was paid, with the bank account if one was selected: "UPI, Indian Bank 5678". */
+export function paidBy(p: PaidBy, accounts: BankAccount[]) {
+  const a = accounts.find((x) => x.id === p.bankAccountId)
+  return a ? `${MODE_LABELS[p.mode]}, ${accountLabel(a)}` : MODE_LABELS[p.mode]
+}
+export const CAPITAL_LABELS: Record<CapitalType, string> = { opening: 'Opening capital', add: 'Capital added', credit: 'Credit', deposit: 'Deposit', withdraw: 'Taken out' }
+/** 1 raises the capital balance, -1 lowers it. */
+export const CAPITAL_SIGN: Record<CapitalType, 1 | -1> = { opening: 1, add: 1, credit: 1, deposit: -1, withdraw: -1 }
 export const CATEGORY_LABELS: Record<ExpenseCategory, string> = { lorry: 'Lorry / van', labour: 'Labour', packing: 'Bags and packing', market: 'Market fee', other: 'Other' }
 export const CATEGORIES = Object.keys(CATEGORY_LABELS) as ExpenseCategory[]
 export const GRADE_LABELS: Record<Grade, string> = { mixed: 'Mixed', big: 'Big', medium: 'Medium', small: 'Small' }
