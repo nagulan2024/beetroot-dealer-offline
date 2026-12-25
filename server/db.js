@@ -6,6 +6,10 @@ import path from 'node:path'
 export function openDb(file) {
   if (file !== ':memory:') fs.mkdirSync(path.dirname(file), { recursive: true })
   const db = new DatabaseSync(file)
+  if (file !== ':memory:') {
+    // Only this computer user may read the business data (no effect on Windows, which uses the folder's own rules).
+    fs.chmodSync(file, 0o600)
+  }
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA foreign_keys = ON;
@@ -109,6 +113,14 @@ export function openDb(file) {
       created_by TEXT NOT NULL DEFAULT ''
     );
     CREATE INDEX IF NOT EXISTS stock_entries_date ON stock_entries(date);
+
+    -- who did what, for the owner to check
+    CREATE TABLE IF NOT EXISTS activity (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at INTEGER NOT NULL,
+      username TEXT NOT NULL,
+      text TEXT NOT NULL
+    );
   `)
   return db
 }
@@ -124,6 +136,12 @@ export function tx(db, fn) {
     db.exec('ROLLBACK')
     throw e
   }
+}
+
+/** Writes one line in the activity list and keeps the newest 5,000. */
+export function logActivity(db, username, text) {
+  const id = Number(db.prepare('INSERT INTO activity (at, username, text) VALUES (?, ?, ?)').run(Date.now(), username, text).lastInsertRowid)
+  db.prepare('DELETE FROM activity WHERE id <= ?').run(id - 5000)
 }
 
 export function getSetting(db, key, fallback) {

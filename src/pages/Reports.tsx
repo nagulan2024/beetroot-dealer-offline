@@ -4,14 +4,15 @@ import { groupByPeriod, outstanding, sum, totalsFor, useAllData, type PartyOutst
 import { CATEGORIES, CATEGORY_LABELS, fmtDate, fmtMonth, kg, money, rangeFor, rangeLabel, today } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import type { ExportSpec } from '../lib/export'
+import { Columns } from '../components/Columns'
 import { Empty, Figures, Loading, PageHead } from '../components/ui'
 import { Table, type Column } from '../components/Table'
 import { DateRangePicker, Toolbar } from '../components/Filters'
 import { ExportMenu } from '../components/ExportMenu'
 
 const REPORTS = [
-  { id: 'daily', label: 'Daily accounts' },
-  { id: 'monthly', label: 'Monthly accounts' },
+  { id: 'daily', label: 'Day by day' },
+  { id: 'monthly', label: 'Month by month' },
   { id: 'income', label: 'Sales income' },
   { id: 'buyers', label: 'Buyers who owe you' },
   { id: 'farmers', label: 'Farmers to pay' },
@@ -51,6 +52,11 @@ function Accounts({ period }: { period: 'day' | 'month' }) {
   const data = useAllData()!
   const { isOwner } = useAuth()
   const [range, setRange] = useState(() => rangeFor(period === 'day' ? 'month' : 'fy'))
+  const chart = useMemo(() => {
+    if (period === 'day') return []
+    const last = groupByPeriod(data, { from: '', to: '' }, 'month').slice(0, 6).reverse()
+    return last.map((r) => ({ label: fmtMonth(r.key), sales: r.sales, purchases: r.purchases, expenses: r.expenses }))
+  }, [data, period])
   const rows = useMemo(() => groupByPeriod(data, range, period), [data, range, period])
   const t = totalsFor(data, range)
   const label = (r: PeriodRow) => (period === 'day' ? fmtDate(r.key) : fmtMonth(r.key))
@@ -88,6 +94,19 @@ function Accounts({ period }: { period: 'day' | 'month' }) {
       <div className="sheet">
         <Table columns={columns} rows={rows} rowKey={(r) => r.key} footer={{ key: 'Total', ...Object.fromEntries(figures.map((f) => [f.key, money(f.get(t))])) }} empty={nothing} />
       </div>
+      {chart.length > 1 && (
+        <section className="sheet p-4 mt-4 max-w-3xl">
+          <Columns
+            title="Last 6 months"
+            data={chart}
+            series={[
+              { key: 'purchases', label: 'Bought', color: 'var(--color-leaf-500)' },
+              { key: 'sales', label: 'Sold', color: 'var(--color-beet-600)' },
+              { key: 'expenses', label: 'Expenses', color: 'var(--color-iris-500)' },
+            ]}
+          />
+        </section>
+      )}
       <p className="mt-2 text-sm text-zinc-600">Paid and Received count money on the day it changed hands, also for older bills.{isOwner && ' Profit is low on days you buy and high on days you sell that stock, so check it by month.'}</p>
     </>
   )

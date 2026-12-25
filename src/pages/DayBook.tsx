@@ -1,11 +1,9 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
 import { ChevronLeft, ChevronRight, Plus } from 'lucide-react'
 import type { Trade } from '../lib/db'
-import { outstanding, stockKg, sum, totalsFor, useAllData } from '../lib/data'
-import { addDays, CATEGORY_LABELS, isoDate, kg, longDate, money, shortMonth, today, weight } from '../lib/format'
+import { stockKg, totalsFor, useAllData } from '../lib/data'
+import { addDays, CATEGORY_LABELS, kg, longDate, money, today, weight } from '../lib/format'
 import { useAuth } from '../lib/auth'
-import { Columns } from '../components/Columns'
 import { useEntry, type TradeKind } from '../components/Entry'
 import { Figures, Loading } from '../components/ui'
 
@@ -17,15 +15,6 @@ export function DayBook() {
   const [day, setDay] = useState(today)
   const isToday = day === today()
   const t = useMemo(() => data && totalsFor(data, { from: day, to: day }), [data, day])
-  const chart = useMemo(() => {
-    if (!data) return []
-    const now = new Date()
-    return Array.from({ length: 6 }, (_, i) => {
-      const from = isoDate(new Date(now.getFullYear(), now.getMonth() - 5 + i, 1))
-      const m = totalsFor(data, { from, to: isoDate(new Date(now.getFullYear(), now.getMonth() - 4 + i, 0)) })
-      return { label: shortMonth(from), sales: m.sales, purchases: m.purchases, expenses: m.expenses }
-    })
-  }, [data])
   if (!data || !t) return <Loading />
 
   const on = <T extends { date: string }>(rows: T[]) => rows.filter((r) => r.date === day)
@@ -81,30 +70,13 @@ export function DayBook() {
         <DaySheet title="Older bills and stock changes" dot="bg-zinc-500" empty="No payments on older bills and no spoiled stock.">
           {[
             ...older.map(({ kind, b, amount }, i) => (
-              <Row key={`p${i}`} onClick={() => open({ kind, trade: b })} title={b.partyName} line={`${kind === 'sales' ? 'Received' : 'Paid'} for bill ${b.billNo}`} value={money(amount)} />
+              <Row key={`p${i}`} onClick={() => open({ kind: 'bill', of: kind, trade: b })} title={b.partyName} line={`${kind === 'sales' ? 'Received' : 'Paid'} for bill ${b.billNo}`} value={money(amount)} />
             )),
             ...waste.map((s) => <Row key={s.id} onClick={() => open({ kind: 'stock', entry: s })} title={s.kind === 'waste' ? 'Spoiled' : 'Added to stock'} line={s.reason} value={kg(s.kg)} />),
           ]}
         </DaySheet>
       </div>
 
-      <div className="grid lg:grid-cols-[3fr_2fr] gap-4 items-start">
-        <section className="sheet p-4">
-          <Columns
-            title="Last 6 months"
-            data={chart}
-            series={[
-              { key: 'purchases', label: 'Bought', color: 'var(--color-leaf-500)' },
-              { key: 'sales', label: 'Sold', color: 'var(--color-beet-600)' },
-              { key: 'expenses', label: 'Expenses', color: 'var(--color-iris-500)' },
-            ]}
-          />
-        </section>
-        <div className="grid gap-4">
-          <Dues type="customer" />
-          <Dues type="supplier" />
-        </div>
-      </div>
     </>
   )
 }
@@ -151,46 +123,11 @@ function BillRow({ b, kind }: { b: Trade; kind: TradeKind }) {
   const open = useEntry()
   return (
     <Row
-      onClick={() => open({ kind, trade: b })}
+      onClick={() => open({ kind: 'bill', of: kind, trade: b })}
       title={b.partyName}
       line={`${b.bags ? `${b.bags} bags, ` : ''}${kg(b.netKg)} at ${money(b.rate)}/${b.ratePer}`}
       value={money(b.total)}
       note={b.balance > 0.004 ? <span className="text-red-700">{money(b.balance)} pending</span> : <span className="text-zinc-500">Paid</span>}
     />
-  )
-}
-
-function Dues({ type }: { type: 'customer' | 'supplier' }) {
-  const data = useAllData()!
-  const rows = outstanding(data, type).filter((r) => r.balance > 0.004).sort((a, b) => b.balance - a.balance)
-  const tab = type === 'customer' ? 'buyers' : 'farmers'
-  return (
-    <section className="sheet">
-      <header className="flex items-baseline justify-between gap-3 px-4 py-3 border-b border-zinc-200">
-        <h2 className="font-semibold text-zinc-900">{type === 'customer' ? 'Buyers owe you' : 'You owe farmers'}</h2>
-        <span className="text-xl font-bold text-zinc-900 tabular-nums">{money(sum(rows, (r) => r.balance))}</span>
-      </header>
-      {rows.length ? (
-        <ul className="py-1">
-          {rows.slice(0, 4).map((r) => (
-            <li key={r.party.id}>
-              <Link to={`/people/${tab}/${r.party.id}`} className="flex justify-between gap-3 px-4 py-1.5 hover:bg-beet-50/60">
-                <span className="truncate">{r.party.name}</span>
-                <b className="tabular-nums">{money(r.balance)}</b>
-              </Link>
-            </li>
-          ))}
-          {rows.length > 4 && (
-            <li>
-              <Link to={`/people/${tab}`} className="block px-4 py-1.5 font-semibold text-beet-700 hover:underline">
-                See all {rows.length}
-              </Link>
-            </li>
-          )}
-        </ul>
-      ) : (
-        <p className="px-4 py-3 text-zinc-500">Nothing pending.</p>
-      )}
-    </section>
   )
 }

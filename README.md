@@ -8,7 +8,7 @@ Offline accounts software for a beetroot dealer: buying from farmers, selling to
 2. Double-click **`start.bat`** on Windows or **`start.command`** on Mac (on Linux run `./start.command`). The first start needs internet once and takes about a minute.
 3. The app opens at http://localhost:3200. Keep the black window open while using it.
 
-On a phone, open the address shown in **Settings → Use on phones**.
+To use it on phones, the owner turns on **Settings → Use on phones** on the main computer and opens the address shown there.
 
 To look around first, use **Settings → Add sample entries**. Delete them there before real use.
 
@@ -16,13 +16,12 @@ To look around first, use **Settings → Add sample entries**. Delete them there
 
 | Page | What it does |
 | --- | --- |
-| Day book | One day on one page: bought, sold, expenses, money in and out, stock, profit. Step back to any day. Six-month chart and biggest pending amounts below. |
-| Buying / Selling | Bills with size (mixed, big, medium, small), bags, weight, less weight, rate per kg, bag or ton. Net weight, total and pending are worked out. Pay or receive later. Print or PDF bill. |
-| Expenses | Lorry, labour, bags and packing, market fee, other. |
-| Stock | Beetroot in hand = bought + added − sold − spoiled. Spoiled weight and selling price by size. |
-| People | Farmers and buyers, with pending bills and a running account for each. |
-| Reports | Daily, monthly, sales income, buyers who owe, farmers to pay, profit and loss. |
-| Settings | Business details, phone address, backup, logins, password. |
+| Home | Four big buttons (Buy, Sell, Money, Expense), who owes what, stock, and today's entries. |
+| Buying / Selling | List of bills. Tap a bill to read it, receive or pay money, print, change or delete it. |
+| People | Farmers and buyers. One button settles a person's pending bills, oldest first. |
+| More | Expenses, stock, day book (any one day), reports, settings, sign out. |
+
+A bill needs only a name, weight, rate, and whether it is paid. Date, bags, less weight, size, vehicle and rate per bag or ton are under **More details**.
 
 Lists and reports export to PDF, Excel and print. PDF files support English letters only; for Tamil names use **Print → Save as PDF**.
 
@@ -32,7 +31,24 @@ Lists and reports export to PDF, Excel and print. PDF files support English lett
 - Profit = sold − bought − expenses. Unsold stock counts as bought.
 - Money received and paid is counted on the day it changed hands, also for older bills.
 
-**Logins.** Owner can do everything. Staff can add and change entries. The server refuses deleting, user management, business details, backup and restore for staff. Profit is hidden from staff on screen, but staff can see bills and expenses, so they could work it out.
+## Security
+
+| What protects the data | Where in the code |
+| --- | --- |
+| Passwords are stored only as salted PBKDF2 hashes (600,000 rounds). At least 8 characters; easy ones are refused. | `server/auth.js`, `server/app.js` |
+| Five wrong passwords lock that login on that device for 5 minutes. | `server/security.js` |
+| Automatic sign-out after 30 minutes without use, unless "keep me signed in" is ticked (30 days). A new password signs out other devices. | `server/auth.js`, `server/app.js` |
+| Phones and other computers are refused until the owner turns them on. The first setup works only on the main computer. | `server/security.js`, `server/app.js` |
+| Owner and staff logins. The server refuses deleting, logins, activity, backup, restore and settings for staff. | `server/app.js` |
+| Activity list: who added, changed or deleted what, and wrong password tries. | `server/db.js`, `server/app.js` |
+| Deleting all entries or loading a backup needs the owner's password again. | `server/app.js` |
+| Browser rules (CSP) that allow only the app's own files, and a check that refuses other websites. | `server/security.js` |
+
+What it cannot do:
+
+- Between phone and computer the app uses plain HTTP, so use it only on your own Wi-Fi with a password.
+- The data file and backup files are not encrypted. Protect the computer with its own password, and do not share backups.
+- Profit is hidden from staff on screen, but staff can see bills and expenses, so they could work it out.
 
 ## Data and backup
 
@@ -51,4 +67,6 @@ npm test           # API tests, in-memory database
 npm run lint
 ```
 
-`PORT` (default 3200) and `DB_FILE` can be set as environment variables. After pulling new code on the dealer's computer, delete the `dist` folder so the start file builds again.
+`PORT` (default 3200) and `DB_FILE` can be set as environment variables. 
+
+**Updating a dealer's computer:** download a backup first. With a new ZIP, copy the old `data` folder into the new folder before the first start. With `git pull`, delete the `dist` folder so the start file builds again.

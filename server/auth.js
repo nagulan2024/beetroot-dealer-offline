@@ -1,24 +1,39 @@
+// Passwords and sessions. Passwords are never stored: only a salted PBKDF2 hash that cannot be turned back.
 import crypto from 'node:crypto'
+import { promisify } from 'node:util'
 import { toUser } from './db.js'
 
-const ITER = 150_000
+const pbkdf2 = promisify(crypto.pbkdf2)
+const ROUNDS = 600_000
+const OLD_ROUNDS = 150_000 // hashes made by version 1.0 have no "rounds$" in front
 export const IDLE_MS = 30 * 60 * 1000 // sign out after 30 minutes without activity
 const REMEMBER_MS = 30 * 24 * 3600 * 1000
 
-export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
-  const hash = crypto.pbkdf2Sync(password, Buffer.from(salt, 'hex'), ITER, 32, 'sha256').toString('hex')
-  return { salt, hash }
+export async function hashPassword(password) {
+  const salt = crypto.randomBytes(16)
+  const hash = await pbkdf2(password, salt, ROUNDS, 32, 'sha256')
+  return { salt: salt.toString('hex'), hash: `${ROUNDS}$${hash.toString('hex')}` }
 }
 
-export function verifyPassword(password, salt, hash) {
-  const h = Buffer.from(hashPassword(password, salt).hash, 'hex')
-  const expected = Buffer.from(hash, 'hex')
-  return h.length === expected.length && crypto.timingSafeEqual(h, expected)
+const NOBODY = { salt: '00'.repeat(16), hash: `${ROUNDS}$${'00'.repeat(32)}` }
+
+/** Checks a password. Without a user it does the same work and fails, so the reply time does not tell which usernames exist. */
+export async function verifyPassword(password, user) {
+  const { salt, hash } = user || NOBODY
+  const [rounds, hex] = hash.includes('$') ? hash.split('$') : [OLD_ROUNDS, hash]
+  const expected = Buffer.from(hex, 'hex')
+  const got = await pbkdf2(password, Buffer.from(salt, 'hex'), Number(rounds), 32, 'sha256')
+  return expected.length === got.length && crypto.timingSafeEqual(got, expected) && !!user
 }
+
+export const needsNewHash = (user) => !user.hash.startsWith(`${ROUNDS}$`)
+
+/** Sessions are stored hashed, so a copied database file cannot be used to sign in. */
+const digest = (token) => crypto.createHash('sha256').update(token).digest('hex')
 
 export function createSession(db, userId, remember) {
   const token = crypto.randomBytes(32).toString('hex')
-  db.prepare('INSERT INTO sessions (token, user_id, remember, expires_at) VALUES (?, ?, ?, ?)').run(token, userId, remember ? 1 : 0, Date.now() + (remember ? REMEMBER_MS : IDLE_MS))
+  db.prepare('INSERT INTO sessions (token, user_id, remember, expires_at) VALUES (?, ?, ?, ?)').run(digest(token), userId, remember ? 1 : 0, Date.now() + (remember ? REMEMBER_MS : IDLE_MS))
   return token
 }
 
@@ -29,13 +44,14 @@ export function authenticate(db) {
   const drop = db.prepare('DELETE FROM sessions WHERE token = ?')
   return (req, res, next) => {
     const token = (req.headers.authorization || '').replace(/^Bearer /, '')
-    const row = token && find.get(token)
+    const key = token && digest(token)
+    const row = key && find.get(key)
     if (!row || row.expires_at < Date.now() || !row.active) {
-      if (row) drop.run(token)
+      if (row) drop.run(key)
       return res.status(401).json({ error: 'Please sign in again' })
     }
-    if (!row.remember) slide.run(Date.now() + IDLE_MS, token)
-    req.token = token
+    if (!row.remember) slide.run(Date.now() + IDLE_MS, key)
+    req.session = key
     req.user = toUser(row)
     next()
   }

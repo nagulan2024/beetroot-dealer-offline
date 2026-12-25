@@ -47,7 +47,7 @@ export function LoginPage() {
     if (err) setError(err)
   }
   return (
-    <Slip title={biz.name} note="Sign in to open the day book.">
+    <Slip title={biz.name} note="Sign in to open your accounts.">
       <form onSubmit={submit} className="grid gap-4">
         <Field label="Username">
           <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoCapitalize="none" required autoFocus />
@@ -77,7 +77,7 @@ export function SetupPage() {
   const set = (k: keyof typeof f) => (e: ChangeEvent<HTMLInputElement>) => setF({ ...f, [k]: e.target.value })
   const submit = async (e: FormEvent) => {
     e.preventDefault()
-    if (f.password.length < 6) return setError('Password must be at least 6 characters')
+    if (f.password.length < 8) return setError('Password must be at least 8 characters')
     if (f.password !== f.confirm) return setError('The two passwords do not match')
     setBusy(true)
     try {
@@ -88,7 +88,7 @@ export function SetupPage() {
     }
   }
   return (
-    <Slip title="Start your day book" note="First time only. This makes the owner's login.">
+    <Slip title="Welcome" note="First time only. This makes the owner's login.">
       <form onSubmit={submit} className="grid grid-cols-2 gap-x-3 gap-y-4">
         <Field label="Business name" className="col-span-2">
           <input className="input" value={f.business} onChange={set('business')} required autoFocus />
@@ -109,7 +109,7 @@ export function SetupPage() {
         <button className="btn btn-main h-12 text-lg col-span-2" disabled={busy}>
           {busy ? 'Starting…' : 'Start'}
         </button>
-        <p className="text-sm text-zinc-600 col-span-2">Keep this password safe. Everything stays on this computer, so nobody else can recover it.</p>
+        <p className="text-sm text-zinc-600 col-span-2">Use at least 8 letters or numbers. Write it down somewhere safe: nobody else can recover it.</p>
       </form>
     </Slip>
   )

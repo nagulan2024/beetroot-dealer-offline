@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
-import { Download, Plus, Trash2, Upload } from 'lucide-react'
+import { ChevronDown, Download, Plus, Trash2, Upload } from 'lucide-react'
 import type { BusinessProfile, Role, User } from '../lib/db'
 import { useAuth } from '../lib/auth'
 import { api, getToken } from '../lib/api'
@@ -11,29 +11,80 @@ import { Choice, Drawer, Field, FormButtons, PageHead, Tag, useUi } from '../com
 export function SettingsPage() {
   const { isOwner } = useAuth()
   return (
-    <>
+    <div className="max-w-3xl mx-auto">
       <PageHead title="Settings" />
-      <div className="sheet divide-y divide-zinc-200">
+      <Group title="Your business">
         {isOwner && <Business />}
-        <Phones />
         {isOwner && <Backup />}
-        {isOwner && <People />}
+      </Group>
+      <Group title="Security">
         <MyPassword />
-        {isOwner && <Entries />}
-      </div>
-    </>
+        {isOwner && <People />}
+        {isOwner && <Phones />}
+        {isOwner && <Activity />}
+      </Group>
+      {isOwner && (
+        <Group title="Other">
+          <Entries />
+        </Group>
+      )}
+    </div>
   )
 }
 
+function Group({ title, children }: { title: string; children: ReactNode }) {
+  if (Array.isArray(children) && !children.some(Boolean)) return null
+  return (
+    <section className="mb-6">
+      <h2 className="text-lg font-bold text-zinc-900 mb-2">{title}</h2>
+      <div className="sheet divide-y divide-zinc-200">{children}</div>
+    </section>
+  )
+}
+
+/** One closed line that opens when tapped, so the page stays short. */
 function Section({ title, text, children }: { title: string; text: string; children: ReactNode }) {
   return (
-    <section className="grid lg:grid-cols-[18rem_1fr] gap-x-8 gap-y-4 px-4 sm:px-6 py-6">
-      <div>
-        <h2 className="text-lg font-bold text-zinc-900">{title}</h2>
-        <p className="text-zinc-600">{text}</p>
-      </div>
-      <div className="min-w-0 max-w-2xl">{children}</div>
-    </section>
+    <details>
+      <summary className="flex items-center gap-3 px-4 py-3.5 hover:bg-beet-50/60 -outline-offset-2">
+        <span className="flex-1">
+          <span className="block text-lg font-semibold text-zinc-900 leading-tight">{title}</span>
+          <span className="text-zinc-600">{text}</span>
+        </span>
+        <ChevronDown size={20} className="text-zinc-400 shrink-0" />
+      </summary>
+      <div className="px-4 pt-2 pb-5">{children}</div>
+    </details>
+  )
+}
+
+/** Asks for the owner's password again before a step that cannot be undone. */
+function PasswordCheck({ title, text, save, run, onClose }: { title: string; text: string; save: string; run: (password: string) => Promise<void>; onClose: () => void }) {
+  const [password, setPassword] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    setErr('')
+    setBusy(true)
+    try {
+      await run(password)
+      onClose()
+    } catch (e) {
+      setErr((e as Error).message)
+      setBusy(false)
+    }
+  }
+  return (
+    <Drawer form onClose={onClose} title={title} footer={<FormButtons form="check-form" onClose={onClose} save={save} busy={busy} />}>
+      <p className="mb-5">{text}</p>
+      <form id="check-form" onSubmit={submit} className="grid gap-4">
+        <Field label="Your password">
+          <input className="input input-big" type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required autoFocus />
+        </Field>
+        {err && <p className="error" role="alert">{err}</p>}
+      </form>
+    </Drawer>
   )
 }
 
@@ -51,7 +102,7 @@ function Business() {
     }
   }
   return (
-    <Section title="Business details" text="Printed on bills and reports.">
+    <Section title="Business details" text="Name, phone and address on your bills">
       <form onSubmit={save} className="grid sm:grid-cols-2 gap-4">
         <Field label="Business name">
           <input className="input" value={f.name} onChange={set('name')} required />
@@ -97,7 +148,7 @@ function MyPassword() {
     </Field>
   )
   return (
-    <Section title="Your password" text={`You are signed in as ${user?.username}.`}>
+    <Section title="Your password" text={`Change the password of ${user?.username}`}>
       <form onSubmit={save} className="grid sm:grid-cols-3 gap-4">
         {input('current', 'Password now')}
         {input('next', 'New password')}
@@ -130,7 +181,8 @@ function People() {
     if (await confirm({ title: `Delete ${u.fullName}?`, message: 'They will not be able to sign in. Their entries stay.', confirmText: 'Delete login' })) act(() => api(`/users/${u.id}`, { method: 'DELETE' }), 'Login deleted')
   }
   return (
-    <Section title="Logins" text="Owner can do everything. Staff can add and change entries, but not delete, see profit or open these settings.">
+    <Section title="Logins" text="Who can open this app">
+      <p className="mb-3">Owner can do everything. Staff can add and change entries, but cannot delete, see profit or open these settings.</p>
       <ul className="border-y border-zinc-200 divide-y divide-zinc-200 mb-4">
         {users.map((u) => (
           <li key={u.id} className="flex flex-wrap items-center gap-x-2 py-2">
@@ -193,7 +245,7 @@ function LoginForm({ user, onClose, onSaved }: { user: User | null; onClose: () 
             <Choice wide label="Role" value={f.role} onChange={(role) => setF({ ...f, role })} options={[{ value: 'staff', label: 'Staff' }, { value: 'owner', label: 'Owner' }]} />
           </>
         )}
-        <Field label="Password" hint="At least 6 characters. Tell it to the person; they can change it later.">
+        <Field label="Password" hint="At least 8 characters and not easy to guess. Tell it to the person; they can change it later.">
           <input className="input" value={f.password} onChange={(e) => setF({ ...f, password: e.target.value })} autoComplete="off" required autoFocus={!!user} />
         </Field>
         {err && <p className="error" role="alert">{err}</p>}
@@ -203,8 +255,9 @@ function LoginForm({ user, onClose, onSaved }: { user: User | null; onClose: () 
 }
 
 function Backup() {
-  const { toast, confirm } = useUi()
+  const { toast } = useUi()
   const { logout } = useAuth()
+  const [chosen, setChosen] = useState<unknown>()
   const file = useRef<HTMLInputElement>(null)
   const [last, setLast] = useState<number>()
   useEffect(() => void api<{ lastBackup: number }>('/meta').then((m) => setLast(m.lastBackup)).catch(() => {}), [])
@@ -219,22 +272,17 @@ function Backup() {
       toast((e as Error).message, 'error')
     }
   }
-  const restore = async (f?: File) => {
+  const choose = async (f?: File) => {
     if (file.current) file.current.value = ''
-    if (!f || !(await confirm({ title: 'Load this backup?', message: 'Everything in the app now, including logins, will be replaced by the backup. Everyone must sign in again.', confirmText: 'Replace with backup' }))) return
+    if (!f) return
     try {
-      const body = await f.text().then(JSON.parse).catch(() => {
-        throw new Error('This file is not a Beetroot Dealer backup')
-      })
-      await api('/restore', { body })
-      logout()
-      location.reload()
-    } catch (e) {
-      toast((e as Error).message, 'error')
+      setChosen(JSON.parse(await f.text()))
+    } catch {
+      toast('This file is not a Beetroot Dealer backup', 'error')
     }
   }
   return (
-    <Section title="Backup" text="Everything is in one file on this computer. If the computer breaks, only a backup can bring it back. Keep a copy on a pen drive or phone.">
+    <Section title="Backup" text="Save a copy, in case this computer breaks">
       <p className="mb-3">
         Last backup: <b className="text-zinc-900">{last === undefined ? '' : last ? new Date(last).toLocaleString('en-IN') : 'never'}</b>
       </p>
@@ -245,68 +293,128 @@ function Backup() {
         <button className="btn btn-line" onClick={() => file.current?.click()}>
           <Upload size={17} /> Load a backup
         </button>
-        <input ref={file} type="file" accept="application/json,.json" className="hidden" onChange={(e) => restore(e.target.files?.[0])} aria-label="Backup file" />
+        <input ref={file} type="file" accept="application/json,.json" className="hidden" onChange={(e) => choose(e.target.files?.[0])} aria-label="Backup file" />
       </div>
+      <p className="mt-3 text-zinc-600">Keep the file on a pen drive or your phone. Anyone who has it can read your accounts, so do not share it.</p>
+      {!!chosen && (
+        <PasswordCheck
+          title="Load this backup?"
+          text="Everything in the app now, including logins, will be replaced by the backup. Everyone must sign in again."
+          save="Replace with backup"
+          onClose={() => setChosen(undefined)}
+          run={async (password) => {
+            await api('/restore', { body: { password, backup: chosen } })
+            logout()
+            location.reload()
+          }}
+        />
+      )}
     </Section>
   )
 }
 
 function Entries() {
-  const { toast, confirm } = useUi()
+  const { toast } = useUi()
   const { data } = useStore()
   const [busy, setBusy] = useState(false)
+  const [asking, setAsking] = useState(false)
   if (!data) return null
   const count = data.parties.length + data.expenses.length + data.stock.length
-  const run = async (path: string, done: string) => {
+  const sample = async () => {
     setBusy(true)
     try {
-      await mutate(() => api(path, { body: {} }))
-      toast(done)
+      await mutate(() => api('/sample', { body: {} }))
+      toast('Sample entries added')
     } catch (e) {
       toast((e as Error).message, 'error')
     }
     setBusy(false)
   }
-  return (
-    <Section title={count ? 'Delete all entries' : 'Try with sample entries'} text={count ? 'Use this once after trying the sample entries, to start fresh.' : 'Fills 4 months of made-up bills so you can look around. Delete them here before real use.'}>
-      {count ? (
-        <button
-          className="btn btn-line text-red-700"
-          disabled={busy}
-          onClick={async () => {
-            if (await confirm({ title: 'Delete all entries?', message: 'Every bill, payment, expense, stock entry, farmer and buyer will be deleted for good. Logins and business details stay.', confirmText: 'Delete all entries' })) run('/wipe', 'All entries deleted')
-          }}
-        >
-          <Trash2 size={17} /> Delete all entries
-        </button>
-      ) : (
-        <button className="btn btn-line" disabled={busy} onClick={() => run('/sample', 'Sample entries added')}>
+  if (!count)
+    return (
+      <Section title="Try with sample entries" text="Fill made-up bills to look around">
+        <p className="mb-3">Adds 4 months of made-up bills. Delete them here before real use.</p>
+        <button className="btn btn-line" disabled={busy} onClick={sample}>
           {busy ? 'Adding…' : 'Add sample entries'}
         </button>
+      </Section>
+    )
+  return (
+    <Section title="Delete all entries" text="Start fresh after trying sample entries">
+      <button className="btn btn-line text-red-700" onClick={() => setAsking(true)}>
+        <Trash2 size={17} /> Delete all entries
+      </button>
+      {asking && (
+        <PasswordCheck
+          title="Delete all entries?"
+          text="Every bill, payment, expense, stock entry, farmer and buyer will be deleted for good. Logins and business details stay."
+          save="Delete all entries"
+          onClose={() => setAsking(false)}
+          run={async (password) => {
+            await mutate(() => api('/wipe', { body: { password } }))
+            toast('All entries deleted')
+          }}
+        />
       )}
     </Section>
   )
 }
 
 function Phones() {
-  const [info, setInfo] = useState<{ urls: string[]; dbFile: string }>()
-  useEffect(() => void api<{ urls: string[]; dbFile: string }>('/server-info').then(setInfo).catch(() => {}), [])
+  const { toast } = useUi()
+  const [info, setInfo] = useState<{ phones: boolean; urls: string[] }>()
+  useEffect(() => void api<{ phones: boolean; urls: string[] }>('/server-info').then(setInfo).catch(() => {}), [])
+  const turn = async (on: boolean) => {
+    try {
+      await api('/settings/phones', { method: 'PUT', body: { on } })
+      setInfo((i) => i && { ...i, phones: on })
+      toast(on ? 'Phones can open the app now' : 'Only this computer can open the app now')
+    } catch (e) {
+      toast((e as Error).message, 'error')
+    }
+  }
+  if (!info) return null
   return (
-    <Section title="Use on phones" text="Phones on the same Wi-Fi can use the app. No internet is needed.">
-      {info?.urls.length ? (
+    <Section title="Use on phones" text={info.phones ? 'On: phones on your Wi-Fi can open the app' : 'Off: only this computer can open the app'}>
+      {info.phones ? (
         <>
-          <p>Type this in the phone's browser:</p>
+          {info.urls.length ? <p>Type this in the phone's browser:</p> : <p>Connect this computer to Wi-Fi to see the address for phones.</p>}
           {info.urls.map((u) => (
             <p key={u} className="text-2xl font-bold text-beet-800 select-all break-all">
               {u}
             </p>
           ))}
+          <p className="my-3 text-zinc-600">The phone must be on the same Wi-Fi, and still needs a login. If it cannot connect, allow Node.js when Windows asks about the firewall.</p>
+          <button className="btn btn-line" onClick={() => turn(false)}>
+            Turn off
+          </button>
         </>
       ) : (
-        <p>Connect this computer to Wi-Fi to see the address for phones.</p>
+        <>
+          <p className="mb-3">Turn this on only on your own Wi-Fi with a password. Do not use it on shop or public Wi-Fi that strangers can join.</p>
+          <button className="btn btn-main" onClick={() => turn(true)}>
+            Turn on for phones
+          </button>
+        </>
       )}
-      <p className="mt-2 text-zinc-600">Keep the Beetroot Dealer window open on the main computer. If the phone cannot connect, allow Node.js when Windows asks about the firewall.</p>
-      {info?.dbFile && <p className="mt-2 text-sm text-zinc-600 break-all">Data file: {info.dbFile}</p>}
+    </Section>
+  )
+}
+
+function Activity() {
+  const [rows, setRows] = useState<{ id: number; at: number; username: string; text: string }[]>([])
+  const { version } = useStore()
+  useEffect(() => void api<typeof rows>('/activity').then(setRows).catch(() => {}), [version])
+  return (
+    <Section title="Activity" text="Who added, changed or deleted what">
+      <ul className="max-h-96 overflow-y-auto border-y border-zinc-200 divide-y divide-zinc-200">
+        {rows.map((r) => (
+          <li key={r.id} className="py-2">
+            <b className="text-zinc-900">{r.username}</b> {r.text}
+            <span className="block text-sm text-zinc-600">{new Date(r.at).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</span>
+          </li>
+        ))}
+      </ul>
     </Section>
   )
 }

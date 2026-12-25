@@ -4,6 +4,8 @@ import { AuthProvider, useAuth } from './lib/auth'
 import { Loading, UiProvider } from './components/ui'
 import { Layout } from './components/Layout'
 import { LoginPage, SetupPage } from './pages/Login'
+import { Home } from './pages/Home'
+import { MorePage } from './pages/More'
 import { DayBook } from './pages/DayBook'
 import { TradesPage } from './pages/Trades'
 import { ExpensesPage } from './pages/Expenses'
@@ -19,8 +21,8 @@ function Gate({ children }: { children: ReactNode }) {
     return (
       <div className="min-h-dvh grid place-items-center p-6">
         <div className="max-w-md">
-          <h1 className="text-2xl font-bold text-zinc-900">Cannot reach the server</h1>
-          <p className="mt-2 text-zinc-600">Start Beetroot Dealer on the main computer (double-click the start file) and keep its window open. On a phone, use the same Wi-Fi as that computer.</p>
+          <h1 className="text-2xl font-bold text-zinc-900">Cannot open the app</h1>
+          <p className="mt-2 text-lg text-zinc-700">{serverDown}</p>
           <button className="btn btn-main mt-5" onClick={retry}>
             Try again
           </button>
@@ -40,7 +42,9 @@ export default function App() {
           <HashRouter>
             <Routes>
               <Route element={<Layout />}>
-                <Route index element={<DayBook />} />
+                <Route index element={<Home />} />
+                <Route path="more" element={<MorePage />} />
+                <Route path="day-book" element={<DayBook />} />
                 <Route path="buying" element={<TradesPage key="b" kind="purchases" />} />
                 <Route path="selling" element={<TradesPage key="s" kind="sales" />} />
                 <Route path="expenses" element={<ExpensesPage />} />

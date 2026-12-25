@@ -4,7 +4,8 @@ const inr = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR',
 const inr0 = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 })
 const num = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 3 })
 
-export const money = (n: number) => inr.format(round2(n || 0))
+/** Rupees, with paise only when there are any. */
+export const money = (n: number) => (Number.isInteger(round2(n || 0)) ? inr0 : inr).format(round2(n || 0))
 export const moneyShort = (n: number) => {
   const a = Math.abs(n)
   if (a >= 1e7) return `₹${(n / 1e7).toFixed(2)} Cr`

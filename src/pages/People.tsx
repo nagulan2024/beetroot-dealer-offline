@@ -1,13 +1,13 @@
 import { useMemo, useState } from 'react'
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Pencil, Phone, Plus, Trash2 } from 'lucide-react'
+import { ArrowLeft, ChevronDown, HandCoins, Pencil, Phone, Plus, Trash2 } from 'lucide-react'
 import { api } from '../lib/api'
 import { mutate } from '../lib/store'
 import { matches, outstanding, statement, sum, useAllData, type PartyOutstanding } from '../lib/data'
 import { fmtDate, kg, MODE_LABELS, money, today } from '../lib/format'
 import { useAuth } from '../lib/auth'
 import { useEntry } from '../components/Entry'
-import { Choice, Empty, Figures, Loading, PageHead, useUi } from '../components/ui'
+import { Choice, Empty, Loading, PageHead, useUi } from '../components/ui'
 import { SearchBox } from '../components/Filters'
 import { ExportMenu } from '../components/ExportMenu'
 
@@ -59,7 +59,7 @@ export function PeoplePage() {
           }
         />
       </div>
-      <div className="grid lg:grid-cols-[22rem_1fr] gap-4 items-start">
+      <div className="grid lg:grid-cols-[22rem_minmax(0,1fr)] gap-4 items-start">
         <div className={`grid gap-3 ${chosen ? 'hidden lg:grid' : ''}`}>
           <Choice wide label="Show" value={tab} onChange={(t) => nav(`/people/${t}`)} options={[{ value: 'buyers', label: 'Buyers' }, { value: 'farmers', label: 'Farmers' }]} />
           <SearchBox value={q} onChange={setQ} placeholder="Find name, phone or place" />
@@ -157,64 +157,80 @@ function Account({ row, back }: { row: PartyOutstanding; back: string }) {
           />
         </div>
       </div>
-      <Figures
-        items={[
-          { label: 'Bills', value: money(row.billed), note: kg(sum(trades, (t) => t.netKg)) },
-          { label: paidWord, value: money(row.paid) },
-          { label: sale ? 'Owes you' : 'You owe', value: money(row.balance), warn: row.balance > 0.004, note: row.opening ? `With old balance ${money(row.opening)}` : undefined },
-        ]}
-      />
+      <div className="sheet p-4 mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-zinc-600">{row.balance < -0.004 ? (sale ? 'Paid extra' : 'You paid extra') : sale ? 'Owes you' : 'You owe'}</div>
+            <div className="text-4xl font-bold text-zinc-900 tabular-nums leading-tight">{money(Math.abs(row.balance))}</div>
+            {row.opening !== 0 && (
+              <div className="text-sm text-zinc-600">
+                {money(row.opening)} of this is old balance. When it is paid, lower it with the pencil button.
+              </div>
+            )}
+          </div>
+          {pending.length > 0 && (
+            <button className="btn btn-main h-13 px-6 text-lg" onClick={() => open({ kind: 'money', type: party.type, partyId: party.id })}>
+              <HandCoins size={20} /> {sale ? 'Receive money' : 'Pay money'}
+            </button>
+          )}
+        </div>
+      </div>
       {pending.length > 0 && (
         <div className="sheet mb-4">
           <h3 className="px-4 pt-3 pb-1 text-lg font-bold text-zinc-900">Pending bills</h3>
           <ul className="divide-y divide-zinc-200">
             {pending.map((t) => (
-              <li key={t.id} className="flex items-center gap-3 px-4 py-2">
-                <span className="flex-1 min-w-0">
-                  {t.billNo}, {fmtDate(t.date)}
-                  <span className="block text-sm text-zinc-600 tabular-nums">Total {money(t.total)}</span>
-                </span>
-                <b className="text-red-700 tabular-nums">{money(t.balance)}</b>
-                <button className="btn btn-sm btn-line" onClick={() => open({ kind: 'pay', of: kind, trade: t })}>
-                  {sale ? 'Receive' : 'Pay'}
+              <li key={t.id}>
+                <button className="w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-beet-50/60 -outline-offset-2" onClick={() => open({ kind: 'bill', of: kind, trade: t })}>
+                  <span className="flex-1">
+                    {fmtDate(t.date)}
+                    <span className="block text-sm text-zinc-600">
+                      {kg(t.netKg)}, total {money(t.total)}
+                    </span>
+                  </span>
+                  <b className="text-red-700 tabular-nums">{money(t.balance)}</b>
                 </button>
               </li>
             ))}
           </ul>
         </div>
       )}
-      <div className="sheet overflow-x-auto">
-        <h3 className="px-3 pt-3 pb-1 text-lg font-bold text-zinc-900">Account</h3>
-        <table className="w-full">
-          <thead>
-            <tr>
-              <th className="th">Date</th>
-              <th className="th">Details</th>
-              <th className="th text-right">Bill</th>
-              <th className="th text-right">{paidWord}</th>
-              <th className="th text-right">Balance</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-zinc-200">
-            {[...lines].reverse().map((l, i) => (
-              <tr key={i}>
-                <td className="td">{fmtDate(l.date)}</td>
-                <td className="td">{l.text}</td>
-                <td className="td num">{l.bill ? money(l.bill) : ''}</td>
-                <td className="td num">{l.paid ? money(l.paid) : ''}</td>
-                <td className="td num font-semibold text-zinc-900">{money(l.balance)}</td>
+      <details className="sheet">
+        <summary className="px-4 h-14 flex items-center justify-between font-semibold text-zinc-900">
+          All bills and payments <ChevronDown size={20} />
+        </summary>
+        <div className="overflow-x-auto border-t border-zinc-200">
+          <table className="w-full">
+            <thead>
+              <tr>
+                <th className="th">Date</th>
+                <th className="th">Details</th>
+                <th className="th text-right">Bill</th>
+                <th className="th text-right">{paidWord}</th>
+                <th className="th text-right">Balance</th>
               </tr>
-            ))}
-            <tr>
-              <td className="td" />
-              <td className="td">Old balance</td>
-              <td className="td" />
-              <td className="td" />
-              <td className="td num font-semibold text-zinc-900">{money(row.opening)}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-zinc-200">
+              {[...lines].reverse().map((l, i) => (
+                <tr key={i}>
+                  <td className="td">{fmtDate(l.date)}</td>
+                  <td className="td">{l.text}</td>
+                  <td className="td num">{l.bill ? money(l.bill) : ''}</td>
+                  <td className="td num">{l.paid ? money(l.paid) : ''}</td>
+                  <td className="td num font-semibold text-zinc-900">{money(l.balance)}</td>
+                </tr>
+              ))}
+              <tr>
+                <td className="td" />
+                <td className="td">Old balance</td>
+                <td className="td" />
+                <td className="td" />
+                <td className="td num font-semibold text-zinc-900">{money(row.opening)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </details>
     </section>
   )
 }

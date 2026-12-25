@@ -9,7 +9,8 @@ interface AuthCtx {
   user: SessionUser | null
   loading: boolean
   needsSetup: boolean
-  serverDown: boolean
+  /** Why the app cannot be used right now, or empty. */
+  serverDown: string
   login: (username: string, password: string, remember: boolean) => Promise<string | null>
   logout: () => void
   setupOwner: (p: { business: string; fullName: string; username: string; password: string }) => Promise<void>
@@ -24,7 +25,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null)
   const [loading, setLoading] = useState(true)
   const [needsSetup, setNeedsSetup] = useState(false)
-  const [serverDown, setServerDown] = useState(false)
+  const [serverDown, setServerDown] = useState('')
   const [attempt, setAttempt] = useState(0)
 
   const signedOut = useCallback(() => {
@@ -49,7 +50,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setLoading(true)
       try {
         const s = await api<{ needsSetup: boolean; business: BusinessProfile | null }>('/status')
-        setServerDown(false)
+        setServerDown('')
         setNeedsSetup(s.needsSetup)
         if (s.business) setBusiness(s.business)
         if (getToken() && !s.needsSetup) {
@@ -59,8 +60,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             refresh()
           }
         }
-      } catch {
-        setServerDown(true)
+      } catch (e) {
+        setServerDown((e as Error).message)
       }
       setLoading(false)
     })()

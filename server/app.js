@@ -1,7 +1,8 @@
 import os from 'node:os'
 import express from 'express'
-import { getSetting, nextBillNo, setSetting, toExpense, toParty, toStock, toTrade, toUser, tx } from './db.js'
-import { authenticate, createSession, hashPassword, ownerOnly, verifyPassword } from './auth.js'
+import { getSetting, logActivity, nextBillNo, setSetting, toExpense, toParty, toStock, toTrade, toUser, tx } from './db.js'
+import { authenticate, createSession, hashPassword, needsNewHash, ownerOnly, verifyPassword } from './auth.js'
+import { createLimiter, isMainComputer, knownHost, safeHeaders } from './security.js'
 import { loadSampleData } from './sample.js'
 
 const APP = 'beetroot-dealer-offline'
@@ -28,9 +29,47 @@ const bad = (msg) => {
 
 export function createApp(db, { dbFile = '' } = {}) {
   const app = express()
-  app.use(express.json({ limit: '50mb' }))
   const auth = authenticate(db)
   const q = (sql) => db.prepare(sql)
+  const log = (req, text) => logActivity(db, req.user?.username || '-', text)
+  const rs = (n) => `Rs ${n.toLocaleString('en-IN')}`
+
+  /* ---------- protection for every request (see security.js) ---------- */
+  app.disable('x-powered-by')
+  app.use(safeHeaders, knownHost)
+  app.use('/api', (req, _res, next) => {
+    if (!isMainComputer(req) && !getSetting(db, 'phones', false)) throw new HttpError(403, 'Phones are turned off. The owner can turn them on in Settings on the main computer.')
+    next()
+  })
+  const smallJson = express.json({ limit: '200kb' })
+  app.use((req, res, next) => (req.path === '/api/restore' ? next() : smallJson(req, res, next)))
+
+  const perLogin = createLimiter({ max: 5 })
+  const perDevice = createLimiter({ max: 20 })
+  /** Checks a password with a limit on wrong tries, for each login on each device and for the device as a whole. */
+  async function passwordOk(req, username, password, user) {
+    const device = req.socket.remoteAddress
+    const key = `${device} ${username}`
+    const wait = Math.max(perLogin.take(key), perDevice.take(device))
+    if (wait) throw new HttpError(429, `Too many wrong passwords. Try again in ${wait} ${wait === 1 ? 'minute' : 'minutes'}.`)
+    const ok = await verifyPassword(String(password ?? '').slice(0, 200), user)
+    if (ok) {
+      perLogin.clear(key)
+      perDevice.clear(device)
+    }
+    return ok
+  }
+  /** For steps that cannot be undone, the owner types their password again. */
+  async function confirmOwner(req, password) {
+    const u = q('SELECT * FROM users WHERE id = ?').get(req.user.id)
+    if (!(await passwordOk(req, u.username, password, u))) bad('Your password is wrong')
+  }
+  const goodPassword = (password, username) => {
+    const p = String(password ?? '')
+    if (p.length < 8 || p.length > 200) bad('Password must be at least 8 characters')
+    if (p.toLowerCase().includes(username) || /^(.)\1+$/.test(p) || ['12345678', '123456789', '1234567890', 'password', 'password1', 'qwertyui'].includes(p.toLowerCase())) bad('This password is too easy to guess')
+    return p
+  }
 
   /* ---------- setup + login ---------- */
   app.get('/api/status', (_req, res) => {
@@ -38,43 +77,55 @@ export function createApp(db, { dbFile = '' } = {}) {
     res.json({ needsSetup: users === 0, business: getSetting(db, 'business', null) })
   })
 
-  app.post('/api/setup', (req, res) => {
+  app.post('/api/setup', async (req, res) => {
+    if (!isMainComputer(req)) throw new HttpError(403, 'Do the first setup on the main computer')
     if (q('SELECT COUNT(*) n FROM users').get().n > 0) throw new HttpError(409, 'Setup is already done')
     const { business, fullName, username, password } = req.body || {}
     if (!str(business)) bad('Business name is required')
     const u = checkNewUser({ fullName, username, password })
+    const hashed = await hashPassword(u.password)
     const id = tx(db, () => {
-      const r = insertUser({ ...u, role: 'owner' })
+      if (q('SELECT COUNT(*) n FROM users').get().n > 0) throw new HttpError(409, 'Setup is already done')
+      const r = insertUser({ ...u, ...hashed, role: 'owner' })
       setSetting(db, 'business', { name: str(business, 120), owner: str(fullName, 120) })
       return Number(r.lastInsertRowid)
     })
     res.json({ token: createSession(db, id, false), user: toUser(q('SELECT * FROM users WHERE id = ?').get(id)) })
   })
 
-  app.post('/api/login', (req, res) => {
-    const { username, password, remember } = req.body || {}
-    const u = q('SELECT * FROM users WHERE username = ?').get(str(username).toLowerCase())
-    if (!u || !verifyPassword(String(password || ''), u.salt, u.hash)) throw new HttpError(401, 'Wrong username or password')
-    if (!u.active) throw new HttpError(403, 'This account is disabled. Ask the owner to enable it.')
+  app.post('/api/login', async (req, res) => {
+    const { password, remember } = req.body || {}
+    const username = str(req.body?.username, 40).toLowerCase()
+    const u = q('SELECT * FROM users WHERE username = ?').get(username)
+    if (!(await passwordOk(req, username, password, u))) {
+      if (u) logActivity(db, u.username, `Wrong password from ${isMainComputer(req) ? 'the main computer' : req.socket.remoteAddress}`)
+      throw new HttpError(401, 'Wrong username or password')
+    }
+    if (!u.active) throw new HttpError(403, 'This login is turned off. Ask the owner.')
+    if (needsNewHash(u)) {
+      const n = await hashPassword(String(password))
+      q('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(n.salt, n.hash, u.id)
+    }
     q('DELETE FROM sessions WHERE expires_at < ?').run(Date.now())
+    logActivity(db, u.username, `Signed in from ${isMainComputer(req) ? 'the main computer' : req.socket.remoteAddress}`)
     res.json({ token: createSession(db, u.id, !!remember), user: toUser(u) })
   })
 
   app.use('/api', auth)
 
   app.post('/api/logout', (req, res) => {
-    q('DELETE FROM sessions WHERE token = ?').run(req.token)
+    q('DELETE FROM sessions WHERE token = ?').run(req.session)
     res.json({ ok: true })
   })
   app.get('/api/me', (req, res) => res.json({ user: req.user }))
-  app.post('/api/me/password', (req, res) => {
+  app.post('/api/me/password', async (req, res) => {
     const { current, next } = req.body || {}
     const u = q('SELECT * FROM users WHERE id = ?').get(req.user.id)
-    if (!verifyPassword(String(current || ''), u.salt, u.hash)) bad('Current password is wrong')
-    if (String(next || '').length < 6) bad('New password must be at least 6 characters')
-    const { salt, hash } = hashPassword(String(next))
+    if (!(await passwordOk(req, u.username, current, u))) bad('Current password is wrong')
+    const { salt, hash } = await hashPassword(goodPassword(next, u.username))
     q('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(salt, hash, u.id)
-    q('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(u.id, req.token)
+    q('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(u.id, req.session)
+    log(req, 'Changed own password')
     res.json({ ok: true })
   })
 
@@ -107,8 +158,16 @@ export function createApp(db, { dbFile = '' } = {}) {
     if (!str(b.name)) bad('Business name is required')
     const v = { name: str(b.name, 120), owner: str(b.owner, 120), phone: str(b.phone, 40), address: str(b.address, 300), gstin: str(b.gstin, 30).toUpperCase() }
     setSetting(db, 'business', v)
+    log(req, 'Changed business details')
     res.json(v)
   })
+  app.put('/api/settings/phones', ownerOnly, (req, res) => {
+    const on = req.body?.on === true
+    setSetting(db, 'phones', on)
+    log(req, on ? 'Turned phones on' : 'Turned phones off')
+    res.json({ on })
+  })
+  app.get('/api/activity', ownerOnly, (_req, res) => res.json(q('SELECT id, at, username, text FROM activity ORDER BY id DESC LIMIT 200').all()))
 
   /* ---------- suppliers / customers ---------- */
   const partyInput = (b) => {
@@ -126,6 +185,7 @@ export function createApp(db, { dbFile = '' } = {}) {
     const p = partyInput(req.body)
     if (dupParty(type, p.name)) bad(`A ${type} named "${p.name}" already exists`)
     const r = q('INSERT INTO parties (type, name, phone, address, opening_balance, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(type, p.name, p.phone, p.address, p.opening_balance, p.notes, Date.now())
+    log(req, `Added ${type === 'supplier' ? 'farmer' : 'buyer'} ${p.name}`)
     res.json(toParty(q('SELECT * FROM parties WHERE id = ?').get(r.lastInsertRowid)))
   })
 
@@ -135,6 +195,7 @@ export function createApp(db, { dbFile = '' } = {}) {
     const p = partyInput(req.body)
     if (dupParty(cur.type, p.name, cur.id)) bad(`A ${cur.type} named "${p.name}" already exists`)
     q('UPDATE parties SET name = ?, phone = ?, address = ?, opening_balance = ?, notes = ? WHERE id = ?').run(p.name, p.phone, p.address, p.opening_balance, p.notes, cur.id)
+    log(req, `Changed details of ${p.name}${p.opening_balance !== cur.opening_balance ? `, old balance ${rs(cur.opening_balance)} to ${rs(p.opening_balance)}` : ''}`)
     res.json(toParty(q('SELECT * FROM parties WHERE id = ?').get(cur.id)))
   })
 
@@ -142,7 +203,36 @@ export function createApp(db, { dbFile = '' } = {}) {
     const id = Number(req.params.id)
     const used = q('SELECT COUNT(*) n FROM trades WHERE party_id = ?').get(id).n
     if (used) bad(`Cannot delete: this party has ${used} entries`)
+    const p = q('SELECT name FROM parties WHERE id = ?').get(id)
     q('DELETE FROM parties WHERE id = ?').run(id)
+    if (p) log(req, `Deleted ${p.name}`)
+    res.json({ ok: true })
+  })
+
+  /** One payment from a buyer (or to a farmer) that settles their pending bills, oldest first. */
+  app.post('/api/parties/:id/pay', (req, res) => {
+    const party = q('SELECT * FROM parties WHERE id = ?').get(Number(req.params.id))
+    if (!party) throw new HttpError(404, 'Not found')
+    const b = req.body || {}
+    const amount = round2(num(b.amount))
+    if (!isDate(b.date)) bad('Date is required')
+    if (!(amount > 0)) bad('Enter an amount more than 0')
+    const mode = MODES.includes(b.mode) ? b.mode : 'cash'
+    tx(db, () => {
+      const bills = q('SELECT * FROM trades WHERE party_id = ? AND balance > 0 ORDER BY date, id').all(party.id)
+      const pending = round2(bills.reduce((a, t) => a + t.balance, 0))
+      if (amount > pending) bad(`Only ${rs(pending)} is pending on bills`)
+      let left = amount
+      for (const t of bills) {
+        if (left <= 0) break
+        const part = Math.min(left, t.balance)
+        const paid = round2(t.paid + part)
+        q('UPDATE trades SET paid = ?, balance = ?, updated_at = ? WHERE id = ?').run(paid, round2(t.total - paid), Date.now(), t.id)
+        addPayment(t.id, { date: b.date, amount: part, mode, note: str(b.note, 300) })
+        left = round2(left - part)
+      }
+      log(req, party.type === 'customer' ? `Received ${rs(amount)} from ${party.name}` : `Paid ${rs(amount)} to ${party.name}`)
+    })
     res.json({ ok: true })
   })
 
@@ -214,6 +304,7 @@ export function createApp(db, { dbFile = '' } = {}) {
       ).run(kind, billNo, t.date, partyId, t.vehicle_no, t.grade, t.bags, t.gross_kg, t.less_kg, t.net_kg, t.rate, t.rate_per, t.total, t.paid, t.balance, t.mode, t.notes, Date.now(), req.user.username)
       const id = Number(r.lastInsertRowid)
       if (t.paid > 0) addPayment(id, { date: t.date, amount: t.paid, mode: t.mode })
+      log(req, `Added bill ${billNo}, ${t.partyName}, ${rs(t.total)}`)
       return id
     })
     res.json(oneTrade(id))
@@ -239,6 +330,8 @@ export function createApp(db, { dbFile = '' } = {}) {
         const diff = round2(t.paid - pays.reduce((a, p) => a + p.amount, 0))
         if (Math.abs(diff) > 0.004) addPayment(cur.id, { date: pays.length ? today() : t.date, amount: diff, mode: t.mode, note: pays.length ? 'Adjusted on edit' : '' })
       }
+      const what = [t.total !== cur.total && `total ${rs(cur.total)} to ${rs(t.total)}`, t.paid !== cur.paid && `paid ${rs(cur.paid)} to ${rs(t.paid)}`, t.date !== cur.date && `date ${cur.date} to ${t.date}`].filter(Boolean)
+      log(req, `Changed bill ${cur.bill_no}, ${t.partyName}${what.length ? `: ${what.join(', ')}` : ''}`)
     })
     res.json(oneTrade(cur.id))
   })
@@ -256,13 +349,18 @@ export function createApp(db, { dbFile = '' } = {}) {
       const paid = round2(cur.paid + amount)
       q('UPDATE trades SET paid = ?, balance = ?, updated_at = ? WHERE id = ?').run(paid, round2(cur.total - paid), Date.now(), cur.id)
       addPayment(cur.id, { date: b.date, amount, mode: MODES.includes(b.mode) ? b.mode : 'cash', note: str(b.note, 300) })
+      log(req, `${kind === 'sales' ? 'Received' : 'Paid'} ${rs(amount)} on bill ${cur.bill_no}`)
     })
     res.json(oneTrade(cur.id))
   })
 
   app.delete('/api/trades/:kind/:id', ownerOnly, (req, res) => {
     const kind = kindParam(req)
-    q('DELETE FROM trades WHERE id = ? AND kind = ?').run(Number(req.params.id), kind)
+    const t = q('SELECT t.*, p.name FROM trades t JOIN parties p ON p.id = t.party_id WHERE t.id = ? AND t.kind = ?').get(Number(req.params.id), kind)
+    if (t) {
+      q('DELETE FROM trades WHERE id = ?').run(t.id)
+      log(req, `Deleted bill ${t.bill_no}, ${t.name}, ${rs(t.total)}`)
+    }
     res.json({ ok: true })
   })
 
@@ -279,17 +377,24 @@ export function createApp(db, { dbFile = '' } = {}) {
   app.post('/api/expenses', (req, res) => {
     const e = expenseInput(req.body || {})
     const r = q('INSERT INTO expenses (date, category, paid_to, amount, mode, vehicle_no, notes, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(e.date, e.category, e.paid_to, e.amount, e.mode, e.vehicle_no, e.notes, Date.now(), req.user.username)
+    log(req, `Added expense ${rs(e.amount)}, ${e.paid_to}`)
     res.json(toExpense(q('SELECT * FROM expenses WHERE id = ?').get(r.lastInsertRowid)))
   })
   app.put('/api/expenses/:id', (req, res) => {
     const id = Number(req.params.id)
-    if (!q('SELECT id FROM expenses WHERE id = ?').get(id)) throw new HttpError(404, 'Not found')
+    const cur = q('SELECT * FROM expenses WHERE id = ?').get(id)
+    if (!cur) throw new HttpError(404, 'Not found')
     const e = expenseInput(req.body || {})
     q('UPDATE expenses SET date = ?, category = ?, paid_to = ?, amount = ?, mode = ?, vehicle_no = ?, notes = ? WHERE id = ?').run(e.date, e.category, e.paid_to, e.amount, e.mode, e.vehicle_no, e.notes, id)
+    log(req, `Changed expense of ${cur.paid_to}: ${rs(cur.amount)} to ${rs(e.amount)}`)
     res.json(toExpense(q('SELECT * FROM expenses WHERE id = ?').get(id)))
   })
   app.delete('/api/expenses/:id', ownerOnly, (req, res) => {
-    q('DELETE FROM expenses WHERE id = ?').run(Number(req.params.id))
+    const e = q('SELECT * FROM expenses WHERE id = ?').get(Number(req.params.id))
+    if (e) {
+      q('DELETE FROM expenses WHERE id = ?').run(e.id)
+      log(req, `Deleted expense ${rs(e.amount)}, ${e.paid_to}`)
+    }
     res.json({ ok: true })
   })
 
@@ -304,17 +409,24 @@ export function createApp(db, { dbFile = '' } = {}) {
   app.post('/api/stock', (req, res) => {
     const s = stockInput(req.body || {})
     const r = q('INSERT INTO stock_entries (date, kind, kg, reason, created_at, created_by) VALUES (?, ?, ?, ?, ?, ?)').run(s.date, s.kind, s.kg, s.reason, Date.now(), req.user.username)
+    log(req, `${s.kind === 'waste' ? 'Spoiled' : 'Added stock'} ${s.kg} kg`)
     res.json(toStock(q('SELECT * FROM stock_entries WHERE id = ?').get(r.lastInsertRowid)))
   })
   app.put('/api/stock/:id', (req, res) => {
     const id = Number(req.params.id)
-    if (!q('SELECT id FROM stock_entries WHERE id = ?').get(id)) throw new HttpError(404, 'Not found')
+    const cur = q('SELECT * FROM stock_entries WHERE id = ?').get(id)
+    if (!cur) throw new HttpError(404, 'Not found')
     const s = stockInput(req.body || {})
     q('UPDATE stock_entries SET date = ?, kind = ?, kg = ?, reason = ? WHERE id = ?').run(s.date, s.kind, s.kg, s.reason, id)
+    log(req, `Changed stock entry: ${cur.kg} kg to ${s.kg} kg`)
     res.json(toStock(q('SELECT * FROM stock_entries WHERE id = ?').get(id)))
   })
   app.delete('/api/stock/:id', ownerOnly, (req, res) => {
-    q('DELETE FROM stock_entries WHERE id = ?').run(Number(req.params.id))
+    const s = q('SELECT * FROM stock_entries WHERE id = ?').get(Number(req.params.id))
+    if (s) {
+      q('DELETE FROM stock_entries WHERE id = ?').run(s.id)
+      log(req, `Deleted stock entry of ${s.kg} kg`)
+    }
     res.json({ ok: true })
   })
 
@@ -323,24 +435,24 @@ export function createApp(db, { dbFile = '' } = {}) {
     const u = { fullName: str(fullName, 120), username: str(username, 40).toLowerCase(), password: String(password || '') }
     if (!u.fullName) bad('Full name is required')
     if (!USERNAME.test(u.username)) bad('Username: at least 3 letters or numbers, no spaces')
-    if (u.password.length < 6) bad('Password must be at least 6 characters')
+    goodPassword(u.password, u.username)
     if (q('SELECT id FROM users WHERE username = ?').get(u.username)) bad('That username is already taken')
     return u
   }
   function insertUser(u) {
-    const { salt, hash } = hashPassword(u.password)
-    return q('INSERT INTO users (username, full_name, role, salt, hash, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)').run(u.username, u.fullName, u.role, salt, hash, Date.now())
+    return q('INSERT INTO users (username, full_name, role, salt, hash, active, created_at) VALUES (?, ?, ?, ?, ?, 1, ?)').run(u.username, u.fullName, u.role, u.salt, u.hash, Date.now())
   }
   const activeOwners = () => q("SELECT COUNT(*) n FROM users WHERE role = 'owner' AND active = 1").get().n
 
   app.get('/api/users', ownerOnly, (_req, res) => res.json(q('SELECT * FROM users ORDER BY id').all().map(toUser)))
-  app.post('/api/users', ownerOnly, (req, res) => {
+  app.post('/api/users', ownerOnly, async (req, res) => {
     const role = req.body?.role === 'owner' ? 'owner' : 'staff'
     const u = checkNewUser(req.body || {})
-    const r = insertUser({ ...u, role })
+    const r = insertUser({ ...u, ...(await hashPassword(u.password)), role })
+    log(req, `Added login ${u.username} (${role})`)
     res.json(toUser(q('SELECT * FROM users WHERE id = ?').get(r.lastInsertRowid)))
   })
-  app.put('/api/users/:id', ownerOnly, (req, res) => {
+  app.put('/api/users/:id', ownerOnly, async (req, res) => {
     const u = q('SELECT * FROM users WHERE id = ?').get(Number(req.params.id))
     if (!u) throw new HttpError(404, 'Not found')
     const b = req.body || {}
@@ -349,11 +461,14 @@ export function createApp(db, { dbFile = '' } = {}) {
       if (!b.active && u.role === 'owner' && activeOwners() <= 1) bad('At least one active owner is required')
       q('UPDATE users SET active = ? WHERE id = ?').run(b.active ? 1 : 0, u.id)
       if (!b.active) q('DELETE FROM sessions WHERE user_id = ?').run(u.id)
+      log(req, `Turned login ${u.username} ${b.active ? 'on' : 'off'}`)
     }
     if (b.password !== undefined) {
-      if (String(b.password).length < 6) bad('Password must be at least 6 characters')
-      const { salt, hash } = hashPassword(String(b.password))
+      const { salt, hash } = await hashPassword(goodPassword(b.password, u.username))
       q('UPDATE users SET salt = ?, hash = ? WHERE id = ?').run(salt, hash, u.id)
+      // Whoever was signed in with the old password must sign in again.
+      q('DELETE FROM sessions WHERE user_id = ? AND token != ?').run(u.id, req.session)
+      log(req, `Set a new password for ${u.username}`)
     }
     res.json(toUser(q('SELECT * FROM users WHERE id = ?').get(u.id)))
   })
@@ -363,6 +478,7 @@ export function createApp(db, { dbFile = '' } = {}) {
     if (u.id === req.user.id) bad('You cannot delete your own account')
     if (u.role === 'owner' && u.active && activeOwners() <= 1) bad('At least one active owner is required')
     q('DELETE FROM users WHERE id = ?').run(u.id)
+    log(req, `Deleted login ${u.username}`)
     res.json({ ok: true })
   })
 
@@ -372,11 +488,11 @@ export function createApp(db, { dbFile = '' } = {}) {
       .flat()
       .filter((i) => i && i.family === 'IPv4' && !i.internal)
       .map((i) => `http://${i.address}:${port}`)
-    res.json({ urls, dbFile: req.user.role === 'owner' ? dbFile : '' })
+    res.json({ phones: getSetting(db, 'phones', false), urls, dbFile: req.user.role === 'owner' ? dbFile : '' })
   })
 
   /* ---------- backup, restore, sample data (owner) ---------- */
-  const TABLES = ['users', 'settings', 'parties', 'trades', 'trade_payments', 'expenses', 'stock_entries']
+  const TABLES = ['users', 'settings', 'parties', 'trades', 'trade_payments', 'expenses', 'stock_entries', 'activity']
   app.get('/api/meta', ownerOnly, (_req, res) => {
     const n = (sql) => q(sql).get().n
     res.json({
@@ -391,7 +507,8 @@ export function createApp(db, { dbFile = '' } = {}) {
     })
   })
 
-  app.get('/api/backup', ownerOnly, (_req, res) => {
+  app.get('/api/backup', ownerOnly, (req, res) => {
+    log(req, 'Downloaded a backup')
     setSetting(db, 'lastBackup', Date.now())
     const out = { app: APP, version: 1, format: 'sqlite', exportedAt: new Date().toISOString() }
     for (const t of TABLES) out[t] = q(`SELECT * FROM ${t}`).all()
@@ -399,9 +516,11 @@ export function createApp(db, { dbFile = '' } = {}) {
     res.json(out)
   })
 
-  app.post('/api/restore', ownerOnly, (req, res) => {
-    const data = req.body || {}
+  app.post('/api/restore', ownerOnly, express.json({ limit: '50mb' }), async (req, res) => {
+    const data = req.body?.backup || {}
     if (data.app !== APP || data.format !== 'sqlite' || !Array.isArray(data.users) || !data.users.length) bad('This file is not a Beetroot Dealer backup')
+    if (!data.users.some((u) => u?.role === 'owner' && u.active)) bad('This backup has no owner login')
+    await confirmOwner(req, req.body.password)
     tx(db, () => {
       for (const t of [...TABLES].reverse()) q(`DELETE FROM ${t}`).run()
       q('DELETE FROM sessions').run()
@@ -413,11 +532,13 @@ export function createApp(db, { dbFile = '' } = {}) {
           q(`INSERT INTO ${t} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => row[c]))
         }
       }
+      log(req, 'Loaded a backup')
     })
     res.json({ ok: true, exportedAt: data.exportedAt })
   })
 
-  app.post('/api/wipe', ownerOnly, (_req, res) => {
+  app.post('/api/wipe', ownerOnly, async (req, res) => {
+    await confirmOwner(req, req.body?.password)
     tx(db, () => {
       q('DELETE FROM trade_payments').run()
       q('DELETE FROM trades').run()
@@ -425,6 +546,7 @@ export function createApp(db, { dbFile = '' } = {}) {
       q('DELETE FROM stock_entries').run()
       q('DELETE FROM parties').run()
       q("DELETE FROM settings WHERE key LIKE 'counter:%'").run()
+      log(req, 'Deleted all entries')
     })
     res.json({ ok: true })
   })

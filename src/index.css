@@ -18,9 +18,11 @@
   --color-leaf-200: #b5dfc2;
   --color-leaf-500: #3a9d5d;
   --color-leaf-700: #226339;
+  --color-leaf-800: #194a2a;
   --color-iris-50: #eff1fc;
   --color-iris-500: #5b6fd6;
   --color-iris-700: #3f4fae;
+  --color-iris-800: #2f3c8a;
   --color-paper: #f4f3f6;
 }
 
@@ -43,6 +45,7 @@
   .icon-btn { @apply inline-flex items-center justify-center size-10 rounded-md text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900 transition-colors; }
   .label { @apply block text-sm font-semibold text-zinc-700 mb-1; }
   .input { @apply w-full h-11 rounded-md border border-zinc-300 bg-white px-3 text-base text-zinc-900 placeholder:text-zinc-400 outline-none focus:border-beet-600 focus:ring-3 focus:ring-beet-600/15; }
+  .input-big { @apply h-14 text-xl font-semibold; }
   textarea.input { @apply h-auto py-2; }
   .tag { @apply inline-flex items-center gap-1 rounded-sm px-1.5 py-0.5 text-xs font-semibold; }
   .th { @apply px-3 py-2 text-left text-sm font-semibold text-zinc-500 border-b border-zinc-300 whitespace-nowrap; }
@@ -51,6 +54,8 @@
   .error { @apply text-sm text-red-800 bg-red-50 border border-red-200 rounded-md px-3 py-2; }
 }
 
+summary::-webkit-details-marker { display: none; }
+details[open] > summary svg { transform: rotate(180deg); }
 .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
 @keyframes drawer { from { transform: translateX(32px); opacity: 0; } }
 @media (max-width: 639px) { @keyframes drawer { from { transform: translateY(32px); opacity: 0; } } }
